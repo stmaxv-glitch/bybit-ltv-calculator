@@ -11,6 +11,12 @@ The interface has two exclusive states:
 
 At startup, the selected confirmed record opens in monitoring. If there is no confirmed record, the app opens editing. The monitor has no editable financial fields.
 
+The monitor table has three columns: asset (40%), current price (30%), and conditional liquidation price (30%). The confirmation-time prices remain in `reference.prices` for financial-reference compatibility; they are not rendered in the table.
+
+## Typography and editor actions
+
+All UI text uses three centrally defined CSS sizes: 15 px for labels and supporting text, 18 px for controls, prices, tickers, and section headings, and 32 px for the portfolio total and LTV. Their line-height ratios are 1.3, 1.25, and 1.1. Font weights are limited to 400, 600, and 700. The editor places **Cancel**, **Name only**, and **Save** in one row, followed by a full-width red outlined portfolio-delete button. The short visible labels have localized accessible names and titles with the full action descriptions. Both delete confirmation actions remain explicit.
+
 ## Mathematical model
 
 All values use observed USD prices. For asset `i`, with quantity `q_i` and current USD price `P_i`:
@@ -32,7 +38,7 @@ ReferenceDebtUSD = ReferenceLTV / 100 × AdjustedCollateralAtConfirmation
 CurrentLTV = ReferenceDebtUSD / CurrentAdjustedCollateral × 100
 ```
 
-Confirmation records the current observed USD prices as **Entry** prices. They establish the reference point and do not represent purchase history. Market updates and tab switches do not alter the reference debt or entry prices. A later financial edit creates a new reference only after the user confirms it.
+Confirmation stores the current observed USD price snapshot in `reference.prices` as part of the financial reference. The monitor does not display those prices as a table column. Market updates and tab switches do not alter the reference debt or stored price snapshot. A later financial edit creates a new reference only after the user confirms it.
 
 Bybit's displayed account LTV may include Fixed Rate debt. The app does not split that balance; if the entered LTV includes it, the inferred fixed USD debt represents the full entered account LTV.
 
@@ -89,7 +95,7 @@ One provider fetches all three endpoints once per refresh cycle. The active app 
 
 The provider prefers a Bybit linear ticker `indexPrice`, converted with observed USD prices for its quote currency. It does not assume USDT or USDC is equal to USD. Candidate symbols are sorted deterministically: USDT, then USDC, then USD quote; symbol order breaks ties. If no linear index exists, it uses a Spot `usdIndexPrice`, or a Spot `lastPrice` converted using observed quote-to-USD data. Source, symbol, quote currency, and fetch timestamp are retained per price.
 
-The latest successful snapshot is usable for at most 60 seconds. A missing price or tier invalidates only the portfolio that needs it. A failed required market feed, expired snapshot, or return from a background tab hides dynamic results for all portfolios until a fresh snapshot arrives. Stored reference debt and entry prices can remain visible. Missing data is never displayed as a zero price.
+The latest successful snapshot is usable for at most 60 seconds. A missing price or tier invalidates only the portfolio that needs it. A failed required market feed, expired snapshot, or return from a background tab hides dynamic results for all portfolios until a fresh snapshot arrives. Stored reference debt and prices remain part of the local source data. Missing data is never displayed as a zero price.
 
 Regional API restrictions, network failures, or CORS can prevent calculation. This release has no manual price or coefficient entry mode.
 
@@ -105,7 +111,7 @@ Display settings remain in `bybit-ltv-calculator.preferences.v3`. Portfolio stat
 }
 ```
 
-Each record has an independent collateral composition, LTV input, inferred USD debt, entry prices, confirmation time, and reference signature. Portfolio drafts remain in memory and do not overwrite a saved record.
+Each record has an independent collateral composition, LTV input, inferred USD debt, reference price snapshot, confirmation time, and reference signature. Portfolio drafts remain in memory and do not overwrite a saved record.
 
 If v4 is absent and a v3 record exists under `bybit-ltv-calculator.current.v3`, the app migrates it into one portfolio named for the saved locale. It preserves row IDs, tickers, quantities, LTV input, reference debt, reference prices, reference time, and signature; it does not recalculate or reconfirm them. The app writes v4, reads it back, validates it, and only then uses it. The original v3 bytes remain untouched. Migration is idempotent because a present valid v4 always takes precedence. A corrupt v4 never falls back to v3. A valid empty v4 remains after the last portfolio is deleted, so deleted v3 data is not reimported.
 
@@ -125,6 +131,7 @@ src/storage.js             validated v4 storage and v3 migration
 tests/math.test.mjs        LTV, tier, root, joint solver, and residual tests
 tests/storage-market.test.mjs
                            migration, validation, API normalization, and localization tests
+tests/build.test.mjs       content-hash build and complete module-graph checks
 tests/browser/f5.spec.js   Chromium/WebKit UI and regression checks, screenshot capture
 scripts/api_check.mjs      live public API response check
 scripts/build.mjs          static deployment artifact builder
@@ -146,7 +153,7 @@ npm run build
 node scripts/api_check.mjs
 ```
 
-`npm test` runs Node's built-in unit test runner and the browser suite in Chromium and WebKit. Browser checks cover the joint solver, v3-to-v4 migration, multiple portfolios, shared polling, independent failures, data freshness, draft/cancel behavior, all locales and themes, and mobile widths. The browser suite writes review screenshots to `/tmp` so they are not included in the repository.
+`npm test` runs Node's built-in unit test runner and the browser suite in Chromium and WebKit. Browser checks cover the joint solver, v3-to-v4 migration, multiple portfolios, shared polling, independent failures, data freshness, draft/cancel behavior, all locales and themes, mobile widths, the fixed typography scale and editor action row, startup failure messaging, and cached upgrades from the pinned v3 commit `3ba145464f7ffc23827db38a0260d18eead27389` and F5 commit `2877b331885c7e97f946092c486778b2dd751a53`. Each upgrade uses the same browser context without clearing cache or local storage and verifies that the financial reference survives. CI fetches complete history so the pinned commit snapshots are available. The browser suite writes review screenshots to `/tmp` so they are not included in the repository.
 
 The live API check verifies Bybit's current collateral allowlist and tiers, XAUT, and observed USD prices for BTC, ETH, XAUT, USDT, and USDC. Asset counts and response timestamps vary with Bybit's current data.
 
@@ -160,8 +167,10 @@ Open `http://localhost:8000`. ES modules and public API requests require an HTTP
 
 ## Build and GitHub Pages
 
-`npm run build` recreates `dist/` and copies only the static application: `index.html`, `styles.css`, `.nojekyll`, and the six runtime modules in `src/`. Tests and development documentation are not included in the artifact.
+`npm run build` recreates `dist/` with `index.html`, `.nojekyll`, and one `assets/<sha256>/` directory. The build hash covers normalized HTML, CSS, the entry module, and the full transitive local JavaScript import graph. The generated index points to versioned CSS and the versioned entry module; relative imports keep every child module inside the same immutable directory. A manifest records the build hash and included modules. The HTML retains a visible recovery message until synchronous initialization succeeds, so a failed module load or initialization does not leave a blank work area. Tests and development documentation are not included in the artifact.
 
-The [Pages workflow](.github/workflows/pages.yml) runs on pushes to `main` and manual dispatch. It uses Node.js 22, runs the test suite, builds the static artifact, and deploys `dist/` to GitHub Pages. The workflow is configured as the repository's Pages deployment source.
+Cache-upgrade browser fixtures use fixed Git commits rather than moving refs: v3 `3ba145464f7ffc23827db38a0260d18eead27389` and F5 `2877b331885c7e97f946092c486778b2dd751a53`. CI checks out complete history so the fixtures remain available. Each browser context loads and caches the selected prior release, saves a financial portfolio, switches the served index to the current build, then reloads without clearing browser cache or local storage.
+
+The [Pages workflow](.github/workflows/pages.yml) runs on pushes to `main` and manual dispatch. It uses Node.js 22, fetches complete history for the fixed cache-upgrade fixtures, runs the test suite, builds the static artifact, and deploys `dist/` to GitHub Pages. The workflow is configured as the repository's Pages deployment source.
 
 Published application: <https://stmaxv-glitch.github.io/bybit-ltv-calculator/>.

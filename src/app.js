@@ -505,11 +505,9 @@ function renderAssetRows(calc) {
     summary.append(name, make('span', 'asset-share', shareText));
     assetCell.append(summary);
     row.append(assetCell);
-    const entry = Number(item.reference?.prices?.[rowData.coin]);
     const info = getPrice(rowData.coin);
     const price = info && fresh(info.fetchedAt) && calc.status === 'ok' ? Number(info.price) : NaN;
-    row.append(make('td', 'asset-price entry-price', entry > 0 ? priceNumber(entry) : '—'));
-    row.append(make('td', 'asset-price', Number.isFinite(price) ? priceNumber(price) : '—'));
+    row.append(make('td', 'asset-price current-price', Number.isFinite(price) ? priceNumber(price) : '—'));
     let liquidationText = '—';
     if (calc.status === 'ok' && calc.result.debtValue === 0) liquidationText = t('noRiskShort');
     else if (calc.status === 'ok' && calc.result.collateralAdjusted === 0) liquidationText = t('zeroCollateralShort');
@@ -523,7 +521,7 @@ function renderAssetRows(calc) {
     if (expanded) {
       const detailRow = make('tr', 'asset-details-row');
       const detailCell = make('td');
-      detailCell.colSpan = 4;
+      detailCell.colSpan = 3;
       detailCell.append(detailForRow(item, calc, stored, rowData));
       detailRow.append(detailCell);
       root.append(detailRow);
@@ -575,7 +573,7 @@ function renderDetails(calc) {
   appendDetailStat(root, t('confirmedAt'), item.reference ? localTime(item.reference.at) : '—');
   if (item.reference) appendDetailStat(root, t('totalDebt'), usd(item.reference.debtValue, 2));
   root.append(make('h3', '', t('methodology')));
-  for (const key of ['jointMethod', 'constantDebt', 'accountLtvScope', 'entryMeaning', 'gracePeriod', 'independentPositions', 'limitations']) root.append(make('p', '', t(key)));
+  for (const key of ['jointMethod', 'constantDebt', 'accountLtvScope', 'gracePeriod', 'independentPositions', 'limitations']) root.append(make('p', '', t(key)));
   root.append(make('p', '', t('disclaimer')));
   root.append(make('h3', '', t('sources')));
   sourceLink(root, t('cryptoSource'), SOURCE_URLS.crypto);
@@ -1080,4 +1078,16 @@ function initialize() {
   window.setInterval(() => { if (!document.hidden) void refreshMarket(); }, 15000);
 }
 
-initialize();
+try {
+  initialize();
+  const startupError = $('startup-error');
+  if (startupError) startupError.hidden = true;
+} catch (error) {
+  console.error('Calculator initialization failed.', error);
+  const startupError = document.getElementById('startup-error');
+  if (startupError) {
+    try { startupError.querySelector('[data-i18n="startupError"]').textContent = translate(state.locale, 'startupError'); }
+    catch { /* The static fallback message remains visible if localization also failed. */ }
+    startupError.hidden = false;
+  }
+}

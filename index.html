@@ -25,6 +25,10 @@
       <nav class="portfolio-tabs" id="portfolio-tabs" data-i18n-aria-label="portfolioTabs" aria-label="Portfolios" hidden></nav>
 
       <main>
+        <div class="startup-error" id="startup-error" role="alert" aria-live="assertive">
+          <p data-i18n="startupError">Не удалось запустить калькулятор. Перезагрузите страницу; сохранённые портфели останутся в браузере.</p>
+          <a href="./" data-i18n="retryStartup">Перезагрузить страницу</a>
+        </div>
         <section id="monitor-screen" class="monitor-screen" data-i18n-aria-label="portfolioMonitor" aria-label="Portfolio monitor" hidden>
           <div class="critical-state" id="monitor-critical" role="status" aria-live="polite" hidden></div>
           <section class="overview" data-i18n-aria-label="portfolioSummary" aria-label="Portfolio summary">
@@ -43,8 +47,8 @@
 
           <div class="asset-table-wrap">
             <table class="asset-table">
-              <colgroup><col class="asset-col" /><col class="price-col" /><col class="now-col" /><col class="liq-col" /></colgroup>
-              <thead><tr><th scope="col" data-i18n="asset">Asset</th><th scope="col" data-i18n="entry">Entry</th><th scope="col" data-i18n="now">Now</th><th scope="col" class="liquidation-head" data-i18n="liquidation">Liq.</th></tr></thead>
+              <colgroup><col class="asset-col" /><col class="now-col" /><col class="liq-col" /></colgroup>
+              <thead><tr><th scope="col" data-i18n="asset">Asset</th><th scope="col" data-i18n="now">Now</th><th scope="col" class="liquidation-head" data-i18n="liquidation">Liq.</th></tr></thead>
               <tbody id="monitor-assets"></tbody>
             </table>
           </div>
@@ -83,12 +87,12 @@
           <p id="editor-error" class="editor-error" role="alert" hidden></p>
           <p id="reference-preview" class="reference-preview"></p>
           <div class="editor-actions">
-            <button class="button button-secondary" id="cancel-edit" type="button" data-i18n="cancel">Cancel</button>
-            <button class="button button-secondary" id="save-name" type="button" data-i18n="saveNameOnly" hidden>Save name only</button>
-            <button class="button button-primary" id="confirm-portfolio" type="button" data-i18n="confirmFinancial">Confirm financial parameters</button>
+            <button class="button button-secondary" id="cancel-edit" type="button" data-i18n="cancelShort" data-i18n-aria-label="cancelEdit" data-i18n-title="cancelEdit" aria-label="Cancel editing and discard changes" title="Cancel editing and discard changes">Cancel</button>
+            <button class="button button-secondary" id="save-name" type="button" data-i18n="saveNameOnlyShort" data-i18n-aria-label="saveNameOnlyAction" data-i18n-title="saveNameOnlyAction" aria-label="Save only the portfolio name without changing the saved LTV, debt, or price reference" title="Save only the portfolio name without changing the saved LTV, debt, or price reference" hidden>Only name</button>
+            <button class="button button-primary" id="confirm-portfolio" type="button" data-i18n="confirmFinancialShort" data-i18n-aria-label="confirmFinancialAction" data-i18n-title="confirmFinancialAction" aria-label="Save financial parameters and create a new LTV reference from current market prices" title="Save financial parameters and create a new LTV reference from current market prices">Save</button>
           </div>
           <div class="delete-area" id="delete-area" hidden>
-            <button class="delete-link" id="delete-open" type="button" data-i18n="deletePortfolio">Delete portfolio</button>
+            <button class="delete-link" id="delete-open" type="button" data-i18n="deletePortfolio" data-i18n-aria-label="deletePortfolio" data-i18n-title="deletePortfolio" aria-label="Delete portfolio" title="Delete portfolio">Delete portfolio</button>
             <div class="delete-confirm" id="delete-confirm" hidden>
               <p data-i18n="deletePrompt">Delete this portfolio? This cannot be undone.</p>
               <button class="button button-danger" id="delete-confirm-button" type="button" data-i18n="deleteConfirm">Delete</button>

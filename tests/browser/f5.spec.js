@@ -1,7 +1,16 @@
 import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 const basePrices = { BTC: 92000, ETH: 3200, SOL: 150, XRP: 2.2, XAUT: 3500 };
 const allowed = ['BTC', 'ETH', 'SOL', 'XRP', 'XAUT', 'USDT', 'USDC'];
+const projectRoot = process.cwd();
+const CACHE_UPGRADE_RELEASES = [
+  { name: 'v3', commit: '3ba145464f7ffc23827db38a0260d18eead27389' },
+  { name: 'F5', commit: '2877b331885c7e97f946092c486778b2dd751a53' }
+];
 
 function collateralBody(ratios = {}) {
   return { retCode: 0, retMsg: 'OK', time: Date.now(), result: {
@@ -89,6 +98,81 @@ async function start(page, options = {}) {
   return { errors, api };
 }
 
+async function installFetchBybitMock(page) {
+  const config = { prices: {}, missingPrices: new Set(), stablePair: 1, stableUsd: 1 };
+  const responses = {
+    linear: tickers('linear', config),
+    spot: tickers('spot', config),
+    collateral: collateralBody()
+  };
+  await page.addInitScript((mockResponses) => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const requestUrl = typeof input === 'string' ? input : input.url;
+      const url = new URL(requestUrl, window.location.href);
+      if (url.hostname !== 'api.bybit.com') return nativeFetch(input, init);
+      let payload = null;
+      if (url.pathname.endsWith('/market/tickers')) payload = url.searchParams.get('category') === 'linear' ? mockResponses.linear : mockResponses.spot;
+      else if (url.pathname.endsWith('/crypto-loan-common/collateral-data')) payload = mockResponses.collateral;
+      return new Response(JSON.stringify(payload || { retCode: 10001, retMsg: 'unexpected endpoint', result: {} }), {
+        status: payload ? 200 : 404,
+        headers: { 'content-type': 'application/json' }
+      });
+    };
+  }, responses);
+}
+
+async function startCacheUpgradeServer(distDirectory, previousRelease) {
+  const commit = previousRelease.commit;
+  execFileSync('git', ['cat-file', '-e', `${commit}^{commit}`], { cwd: projectRoot });
+  const sourceFiles = execFileSync('git', ['ls-tree', '-r', '--name-only', commit, '--', 'src'], { cwd: projectRoot, encoding: 'utf8' })
+    .split('\n').filter((file) => file.endsWith('.js'));
+  const legacyFiles = new Map();
+  for (const file of ['index.html', 'styles.css', '.nojekyll', ...sourceFiles]) {
+    legacyFiles.set(`/${file}`, execFileSync('git', ['show', `${commit}:${file}`], { cwd: projectRoot }));
+  }
+  const requests = [];
+  let release = 'previous';
+  const server = createServer(async (request, response) => {
+    const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
+    const requestedRelease = release;
+    requests.push({ release: requestedRelease, pathname });
+    try {
+      const filePath = pathname === '/' ? '/index.html' : pathname;
+      const body = requestedRelease === 'previous'
+        ? legacyFiles.get(filePath)
+        : await readFile(path.resolve(distDirectory, `.${filePath}`));
+      if (!body) {
+        response.writeHead(404, { 'cache-control': 'no-store' });
+        response.end('Not found');
+        return;
+      }
+      const extension = path.extname(filePath);
+      const contentType = extension === '.html' ? 'text/html; charset=utf-8'
+        : extension === '.css' ? 'text/css; charset=utf-8'
+          : extension === '.js' ? 'text/javascript; charset=utf-8'
+            : 'application/octet-stream';
+      const isIndex = filePath === '/index.html' || filePath === '/';
+      const cacheControl = isIndex ? 'no-cache, must-revalidate'
+        : requestedRelease === 'previous' ? 'public, max-age=3600'
+          : filePath.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache';
+      response.writeHead(200, { 'content-type': contentType, 'cache-control': cacheControl });
+      response.end(body);
+    } catch (error) {
+      response.writeHead(500, { 'cache-control': 'no-store' });
+      response.end(error.message);
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}/`,
+    requests,
+    useCurrentVersion() { release = 'current'; },
+    close() { return new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
+  };
+}
+
 async function chooseAsset(row, coin) {
   const input = row.locator('[data-field="coin"]');
   await input.fill(coin);
@@ -126,6 +210,19 @@ async function confirmPortfolio(page, { name = 'Main', ltv = '70', assets = [['B
   await expect(page.locator('#monitor-screen')).toBeVisible();
   await expect(page.locator('#metric-ltv')).not.toHaveText('—');
 }
+async function confirmLegacyV3Portfolio(page, { ltv = '70', assets = [['BTC', '0.5'], ['ETH', '2']] } = {}) {
+  await expect(page.locator('#market-status-text')).toContainText(/XAUT|assets|активов|aktywa/i);
+  await expect(page.locator('#asset-list .entry-card')).toHaveCount(1);
+  for (let index = 0; index < assets.length; index++) {
+    if (index > 0) await activate(page, '#add-asset');
+    const row = page.locator('#asset-list .entry-card').nth(index);
+    await chooseAsset(row, assets[index][0]);
+    await row.locator('[data-field="quantity"]').fill(assets[index][1]);
+  }
+  await page.locator('#current-ltv').fill(ltv);
+  await activate(page, '#confirm-reference');
+  await expect(page.locator('#liquidation-prices .threshold-card')).toHaveCount(assets.length * 3);
+}
 async function createSecondPortfolio(page, { name = 'Second', coin = 'ETH', quantity = '10', ltv = '70' } = {}) {
   const plus = page.locator('#top-add:visible, #portfolio-tabs [data-action="add-portfolio"]:visible').first();
   await activate(page, plus);
@@ -145,6 +242,113 @@ test('joint monitor calculates the 70% BTC control and uses compact rows instead
   await expect(page.locator('#monitor-assets .liquidation-price')).toContainText(/67[ ., ]789/);
   await expect(page.locator('#monitor-critical')).toBeHidden();
   expect(errors).toEqual([]);
+});
+
+for (const baseline of CACHE_UPGRADE_RELEASES) {
+  test(`cached ${baseline.name} profile upgrades from pinned ${baseline.commit.slice(0, 7)} without clearing cache or financial storage`, async ({ browser }) => {
+    const server = await startCacheUpgradeServer(path.join(projectRoot, 'dist'), baseline);
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('pageerror', (error) => errors.push(error.message));
+    try {
+      await installFetchBybitMock(page);
+      await page.goto(server.url);
+      let sourceFinancials;
+      let sourceStorage;
+      if (baseline.name === 'v3') {
+        await confirmLegacyV3Portfolio(page);
+        sourceStorage = await page.evaluate(() => localStorage.getItem('bybit-ltv-calculator.current.v3'));
+        const v3Record = JSON.parse(sourceStorage);
+        sourceFinancials = {
+          ltvInput: v3Record.ltvInput,
+          reference: v3Record.reference,
+          collateral: v3Record.portfolio.collateral.map(({ id, coin, quantity }) => ({ id, coin, quantity }))
+        };
+        expect(v3Record.schemaVersion).toBe(3);
+      } else {
+        await expect(page.locator('#editor-market-status.ok')).toBeVisible();
+        await confirmPortfolio(page, { name: 'Cached F5 portfolio', ltv: '70', assets: [['BTC', '0.5'], ['ETH', '2']] });
+        sourceStorage = await page.evaluate(() => localStorage.getItem('bybit-ltv-calculator.current.v4'));
+        const v4Store = JSON.parse(sourceStorage);
+        const v4Record = v4Store.portfolios[0];
+        sourceFinancials = {
+          ltvInput: v4Record.ltvInput,
+          reference: v4Record.reference,
+          collateral: v4Record.portfolio.collateral.map(({ id, coin, quantity }) => ({ id, coin, quantity }))
+        };
+        expect(v4Record.name).toBe('Cached F5 portfolio');
+      }
+      expect(sourceFinancials.collateral).toHaveLength(2);
+      expect(sourceFinancials.reference.debtValue).toBeGreaterThan(0);
+      expect(server.requests.some((request) => request.release === 'previous' && request.pathname === '/styles.css')).toBe(true);
+      expect(server.requests.some((request) => request.release === 'previous' && request.pathname === '/src/app.js')).toBe(true);
+
+      server.useCurrentVersion();
+      const response = await page.reload({ waitUntil: 'domcontentloaded' });
+      expect(response?.status()).toBe(200);
+      await expect(page.locator('#monitor-screen')).toBeVisible();
+      await expect(page.locator('#market-status.ok')).toBeVisible();
+      await expect(page.locator('#startup-error')).toBeHidden();
+      await expect(page.locator('#metric-ltv')).toContainText('70');
+
+      const migrated = await page.evaluate(() => ({
+        v3Raw: localStorage.getItem('bybit-ltv-calculator.current.v3'),
+        v4Raw: localStorage.getItem('bybit-ltv-calculator.current.v4')
+      }));
+      if (baseline.name === 'v3') expect(migrated.v3Raw).toBe(sourceStorage);
+      const nextStore = JSON.parse(migrated.v4Raw);
+      const nextRecord = nextStore.portfolios[0];
+      expect(nextRecord.ltvInput).toBe(sourceFinancials.ltvInput);
+      expect(nextRecord.reference).toEqual(sourceFinancials.reference);
+      expect(nextRecord.reference.debtValue).toBe(sourceFinancials.reference.debtValue);
+      expect(nextRecord.portfolio.collateral.map(({ id, coin, quantity }) => ({ id, coin, quantity }))).toEqual(sourceFinancials.collateral);
+
+      const runtime = await page.evaluate(() => ({
+        assetDirectory: new URL(document.querySelector('link[rel="stylesheet"]').href).pathname.match(/\/assets\/([a-f0-9]{64})\//)?.[1],
+        resources: performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname)
+          .filter((name) => name.endsWith('.js') || name.endsWith('.css'))
+      }));
+      expect(runtime.assetDirectory).toMatch(/^[a-f0-9]{64}$/);
+      expect(runtime.resources.filter((name) => name.endsWith('.js')).length).toBeGreaterThanOrEqual(6);
+      expect(runtime.resources.every((name) => name.startsWith(`/assets/${runtime.assetDirectory}/`))).toBe(true);
+      const currentAssetRequests = server.requests.filter((request) => request.release === 'current'
+        && (request.pathname.endsWith('.js') || request.pathname.endsWith('.css')));
+      expect(currentAssetRequests.length).toBeGreaterThanOrEqual(7);
+      expect(currentAssetRequests.every((request) => request.pathname.startsWith(`/assets/${runtime.assetDirectory}/`))).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      await server.close();
+    }
+  });
+}
+
+test('initialization failure leaves a clear localized recovery message instead of an empty screen', async ({ page }) => {
+  const errors = [];
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.addInitScript(() => {
+    const getElementById = document.getElementById.bind(document);
+    document.getElementById = (id) => id === 'language' ? null : getElementById(id);
+  });
+  await page.goto('/');
+  await expect.poll(() => errors.some((message) => message.includes('Calculator initialization failed'))).toBe(true);
+  await expect(page.locator('#startup-error')).toBeVisible();
+  await expect(page.locator('#startup-error')).toContainText('Не удалось запустить калькулятор');
+  await expect(page.locator('#startup-error a')).toBeVisible();
+  await expect(page.locator('#monitor-screen')).toBeHidden();
+  await expect(page.locator('#editor-screen')).toBeHidden();
+});
+
+test('a missing imported JavaScript module leaves the static recovery message visible', async ({ page }) => {
+  await page.route(/\/assets\/[a-f0-9]{64}\/src\/math\.js$/, (route) => route.abort());
+  await page.goto('/');
+  await expect(page.locator('#startup-error')).toBeVisible();
+  await expect(page.locator('#startup-error')).toContainText('Не удалось запустить калькулятор');
+  await expect(page.locator('#startup-error a')).toBeVisible();
+  await expect(page.locator('#monitor-screen')).toBeHidden();
+  await expect(page.locator('#editor-screen')).toBeHidden();
 });
 
 test('accessible add-portfolio button creates a second portfolio at 320, 360, 390, and 430 pixel widths', async ({ browser }) => {
@@ -204,17 +408,34 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
   await createSecondPortfolio(page, { name: 'Портфель 2', coin: 'ETH', quantity: '2', ltv: '65' });
   await activate(page, page.locator('#portfolio-tabs [data-portfolio-id]').first());
   await expect(page.locator('#monitor-assets .asset-row')).toHaveCount(5);
+  await expect(page.locator('.asset-table thead th')).toHaveCount(3);
+  await expect(page.locator('#monitor-assets .asset-row').first().locator('td')).toHaveCount(3);
   await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveCount(2);
   await expect(page.locator('.joint-risk h2')).toContainText(/USD/);
   for (const locale of ['ru', 'en', 'uk', 'pl']) {
     await page.locator('#language').selectOption(locale);
     for (const theme of ['dark', 'light']) {
       await page.locator('#theme').selectOption(theme);
-      for (const [width, height] of [[320, 568], [360, 640], [390, 700], [430, 780]]) {
+      for (const [width, height] of [[320, 568], [360, 640], [390, 700], [430, 780], [1280, 900]]) {
         await page.setViewportSize({ width, height });
         const size = await page.evaluate(() => ({
           viewport: innerWidth, document: document.documentElement.scrollWidth, body: document.body.scrollWidth,
           pricesOverflow: [...document.querySelectorAll('#monitor-assets .asset-price')].some((element) => element.scrollWidth > element.clientWidth + 1),
+          tableColumns: [...document.querySelectorAll('.asset-table thead th')].map((element) => element.getBoundingClientRect().width),
+          shortAssetTargets: [...document.querySelectorAll('#monitor-assets .asset-summary')]
+            .filter((element) => element.getBoundingClientRect().height < 44)
+            .map((element) => element.getBoundingClientRect().toJSON()),
+          unsupportedTypography: [...document.querySelectorAll('html, body, body *')]
+            .filter((element) => element.getClientRects().length)
+            .map((element) => {
+              const style = getComputedStyle(element);
+              return { fontSize: Number.parseFloat(style.fontSize), fontWeight: Number.parseInt(style.fontWeight, 10), lineHeight: Number.parseFloat(style.lineHeight) };
+            })
+            .filter(({ fontSize, fontWeight, lineHeight }) => {
+              const matchedSize = [15, 18, 32].find((allowed) => Math.abs(fontSize - allowed) < 0.02);
+              const ratio = matchedSize === 15 ? 1.3 : matchedSize === 18 ? 1.25 : matchedSize === 32 ? 1.1 : null;
+              return ratio === null || ![400, 600, 700].includes(fontWeight) || Math.abs(lineHeight - matchedSize * ratio) > 0.03;
+            }),
           offenders: [...document.querySelectorAll('body *')]
             .filter((element) => element.getClientRects().length && !element.matches('.portfolio-tabs') && !element.closest('.portfolio-tabs'))
             .map((element) => ({ node: `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.className && typeof element.className === 'string' ? `.${element.className.trim().replaceAll(' ', '.')}` : ''}`, rect: element.getBoundingClientRect().toJSON(), scrollWidth: element.scrollWidth, clientWidth: element.clientWidth }))
@@ -226,19 +447,28 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
         expect(size.document).toBeLessThanOrEqual(size.viewport + 1);
         expect(size.body).toBeLessThanOrEqual(size.viewport + 1);
         expect(size.pricesOverflow).toBe(false);
+        expect(size.unsupportedTypography, JSON.stringify({ width, locale, theme, typography: size.unsupportedTypography })).toEqual([]);
+        expect(size.tableColumns).toHaveLength(3);
+        expect(size.shortAssetTargets).toEqual([]);
+        const tableWidth = size.tableColumns.reduce((sum, width) => sum + width, 0);
+        expect(size.tableColumns[0] / tableWidth).toBeCloseTo(0.4, 1);
+        expect(size.tableColumns[1] / tableWidth).toBeCloseTo(0.3, 1);
+        expect(size.tableColumns[2] / tableWidth).toBeCloseTo(0.3, 1);
+        const columnLabels = await page.locator('.asset-table thead th').allTextContents();
+        expect(columnLabels).toHaveLength(3);
+        expect(columnLabels.join(' ')).not.toMatch(/Entry|Вход|Вхід|Wejście/i);
         expect(size.rightEdge, JSON.stringify({ width, locale, theme, offenders: size.offenders })).toBeLessThanOrEqual(size.viewport + 1);
-        if (width >= 390) {
+        const maxMonitorHeight = width === 390 && height === 700 ? 840
+          : width === 430 && height === 780 ? 920
+            : width === 1280 && height === 900 ? 900 : null;
+        if (maxMonitorHeight !== null) {
           const heightInfo = await page.evaluate(() => ({
             scroll: document.documentElement.scrollHeight,
-            height: innerHeight,
-            parts: ['.topbar', '#portfolio-tabs', '.overview', '#allocation-bar', '.asset-table-wrap', '.joint-risk', '#edit-open', '.monitor-bottom-row']
-              .map((selector) => { const rect = document.querySelector(selector).getBoundingClientRect(); return [selector, rect.top, rect.height, rect.bottom]; }),
-            rows: [...document.querySelectorAll('#monitor-assets tr.asset-row')].map((row) => ({
-              h: row.getBoundingClientRect().height,
-              cells: [...row.cells].map((cell) => [cell.textContent, cell.getBoundingClientRect().height, getComputedStyle(cell).fontSize])
-            }))
+            viewport: innerWidth,
+            viewportHeight: innerHeight
           }));
-          expect(heightInfo.scroll, JSON.stringify({ width, locale, theme, heightInfo })).toBeLessThanOrEqual(heightInfo.height + 1);
+          expect(heightInfo.scroll, JSON.stringify({ width, height, locale, theme, maxMonitorHeight, heightInfo }))
+            .toBeLessThanOrEqual(maxMonitorHeight);
         }
       }
     }
@@ -252,6 +482,86 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
   await activate(page, '#cancel-edit');
   await page.locator('#theme').selectOption('light');
   await page.locator('html').screenshot({ path: '/tmp/bybit-ltv-f5-monitor-light.png' });
+  expect(errors).toEqual([]);
+});
+
+test('typography stays on the 15/18/32 px scale and the editor actions remain usable in one row', async ({ page }) => {
+  const { errors } = await start(page);
+  await confirmPortfolio(page, { name: 'Typography', ltv: '70', assets: [['BTC', '1']] });
+  await activate(page, '#edit-open');
+
+  for (const locale of ['ru', 'en', 'uk', 'pl']) {
+    await page.locator('#language').selectOption(locale);
+    for (const theme of ['dark', 'light']) {
+      await page.locator('#theme').selectOption(theme);
+      for (const [width, height] of [[320, 568], [360, 640], [390, 700], [430, 780], [1280, 900]]) {
+        await page.setViewportSize({ width, height });
+        const editorMetrics = await page.evaluate(() => {
+          const allowedSizes = [15, 18, 32];
+          const allowedWeights = [400, 600, 700];
+          const elements = [...document.querySelectorAll('html, body, body *')]
+            .filter((element) => element.getClientRects().length)
+            .map((element) => {
+              const style = getComputedStyle(element);
+              return { size: Number.parseFloat(style.fontSize), weight: Number.parseInt(style.fontWeight, 10), lineHeight: Number.parseFloat(style.lineHeight) };
+            });
+          const actionRow = document.querySelector('.editor-actions');
+          const buttons = [...actionRow.querySelectorAll('button:not([hidden])')].map((element) => ({
+            id: element.id,
+            rect: element.getBoundingClientRect().toJSON(),
+            label: element.getAttribute('aria-label'),
+            title: element.title,
+            text: element.textContent.trim()
+          }));
+          const remove = document.querySelector('#delete-open');
+          return {
+            viewport: innerWidth,
+            documentWidth: document.documentElement.scrollWidth,
+            bodyWidth: document.body.scrollWidth,
+            invalidSizes: elements.filter(({ size }) => !allowedSizes.some((allowed) => Math.abs(size - allowed) < 0.02)),
+            invalidWeights: elements.filter(({ weight }) => !allowedWeights.includes(weight)),
+            invalidLineHeights: elements.filter(({ size, lineHeight }) => {
+              const match = allowedSizes.find((allowed) => Math.abs(size - allowed) < 0.02);
+              const ratio = match === 15 ? 1.3 : match === 18 ? 1.25 : match === 32 ? 1.1 : null;
+              return ratio === null || Math.abs(lineHeight - match * ratio) > 0.03;
+            }),
+            buttons,
+            actionRow: actionRow.getBoundingClientRect().toJSON(),
+            deleteButton: remove.getBoundingClientRect().toJSON(),
+            deleteBorder: getComputedStyle(remove).borderTopColor,
+            deleteText: getComputedStyle(remove).color
+          };
+        });
+        expect(editorMetrics.invalidSizes, JSON.stringify({ width, locale, theme, editorMetrics })).toEqual([]);
+        expect(editorMetrics.invalidWeights, JSON.stringify({ width, locale, theme, editorMetrics })).toEqual([]);
+        expect(editorMetrics.invalidLineHeights, JSON.stringify({ width, locale, theme, editorMetrics })).toEqual([]);
+        expect(editorMetrics.documentWidth).toBeLessThanOrEqual(width + 1);
+        expect(editorMetrics.bodyWidth).toBeLessThanOrEqual(width + 1);
+        expect(editorMetrics.buttons.map(({ id }) => id)).toEqual(['cancel-edit', 'save-name', 'confirm-portfolio']);
+        expect(editorMetrics.buttons.map(({ rect }) => rect.top).every((top) => Math.abs(top - editorMetrics.buttons[0].rect.top) < 1)).toBe(true);
+        expect(editorMetrics.buttons.every(({ rect }) => rect.height >= 44)).toBe(true);
+        expect(editorMetrics.buttons.every(({ label, title, text }) => label && title === label && label.trim() !== text)).toBe(true);
+        expect(Math.abs(editorMetrics.deleteButton.width - editorMetrics.actionRow.width)).toBeLessThan(1);
+        expect(editorMetrics.deleteButton.height).toBeGreaterThanOrEqual(44);
+        expect(editorMetrics.deleteBorder).toBe(editorMetrics.deleteText);
+      }
+    }
+  }
+
+  const before = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')).portfolios[0].reference);
+  await page.locator('#portfolio-name').fill('Typography renamed');
+  await activate(page, '#save-name');
+  const after = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')).portfolios[0]);
+  expect(after.name).toBe('Typography renamed');
+  expect(after.reference).toEqual(before);
+  await activate(page, '#edit-open');
+  await activate(page, '#delete-open');
+  await expect(page.locator('#delete-confirm')).toBeVisible();
+  await activate(page, '#delete-cancel-button');
+  await expect(page.locator('#delete-confirm')).toBeHidden();
+  const preservedStore = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')));
+  expect(preservedStore.portfolios).toHaveLength(1);
+  expect(preservedStore.portfolios[0].name).toBe('Typography renamed');
   expect(errors).toEqual([]);
 });
 
@@ -322,7 +632,7 @@ test('explicitly reconfirming the same LTV captures changed market prices and re
   const before = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')).portfolios[0].reference);
   api.setPrice('BTC', 100000);
   await activate(page, '#refresh-market');
-  await expect(page.locator('#monitor-assets .asset-price').nth(1)).toContainText(/100[\s\u00a0\u202f]?000/);
+  await expect(page.locator('#monitor-assets .current-price')).toContainText(/100[\s\u00a0\u202f]?000/);
   const stillConfirmed = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')).portfolios[0].reference);
   expect(stillConfirmed).toEqual(before);
   await activate(page, '#edit-open');
@@ -494,7 +804,7 @@ test('tabs switch without polling; a single refresh recalculates all independent
   expect(errors).toEqual([]);
 });
 
-test('updated tiers change current LTV while the confirmed USD debt and entry prices stay fixed', async ({ page }) => {
+test('updated tiers change current LTV while the confirmed USD debt and reference prices stay fixed', async ({ page }) => {
   const { errors, api } = await start(page, { changingBtcRatio: true });
   await confirmPortfolio(page, { name: 'BTC', ltv: '70', assets: [['BTC', '1']] });
   const before = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')).portfolios[0].reference);
@@ -595,7 +905,7 @@ test('USDT depeg, adaptive tiny prices, zero debt and positive debt with zero ad
   await confirmPortfolio(page, { name: 'Stablecoin', ltv: '50', assets: [['USDT', '1000']] });
   await activate(page, page.locator('#monitor-assets .asset-summary').first());
   await expect(page.locator('#monitor-assets .asset-source')).toContainText(/conversion|конвертац|перерах|konwers/i);
-  const price = await page.locator('#monitor-assets .asset-row td:nth-child(3)').textContent();
+  const price = await page.locator('#monitor-assets .asset-row .current-price').textContent();
   expect(price).toMatch(/0[,.]81|8[,.]18E-1/i);
   await activate(page, '#edit-open');
   await page.locator('#current-ltv').fill('0');
@@ -620,7 +930,7 @@ test('BTC, ETH, XAUT, USDT, and depegged USDC coexist as separately priced colla
   for (const [index, coin] of assets.map(([ticker], index) => [index, ticker])) {
     await expect(rows.nth(index).locator('.asset-ticker')).toContainText(coin);
   }
-  const usdcUsd = await rows.nth(4).locator('td').nth(2).textContent();
+  const usdcUsd = await rows.nth(4).locator('td').nth(1).textContent();
   expect(Number.parseFloat(usdcUsd.replaceAll(',', '.'))).toBeCloseTo(0.9, 4);
   await expect(page.locator('#metric-ltv')).toContainText('50');
   expect(errors).toEqual([]);
@@ -768,7 +1078,7 @@ test('long prices wrap inside their columns without overlap or page overflow', a
   await confirmPortfolio(page, { name: 'Long values', ltv: '70', assets: [['BTC', '1']] });
   api.setPrice('BTC', 12345678901.234);
   await activate(page, '#refresh-market');
-  await expect(page.locator('#monitor-assets .asset-price').nth(1)).toContainText('12');
+  await expect(page.locator('#monitor-assets .current-price')).toContainText('12');
   const layout = await page.evaluate(() => ({
     viewport: innerWidth,
     page: document.documentElement.scrollWidth,

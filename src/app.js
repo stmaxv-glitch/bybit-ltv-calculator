@@ -180,7 +180,12 @@ function applyLanguageAndTheme() {
   document.title = t('documentTitle');
   document.documentElement.dataset.theme = state.theme;
   $('language').value = state.locale;
-  $('theme').value = state.theme;
+  const themeToggle = $('theme-toggle');
+  const themeAction = state.theme === 'dark' ? 'switchToLightTheme' : 'switchToDarkTheme';
+  themeToggle.setAttribute('aria-label', t(themeAction));
+  themeToggle.title = t(themeAction);
+  themeToggle.querySelector('[data-theme-icon="sun"]').toggleAttribute('hidden', state.theme !== 'dark');
+  themeToggle.querySelector('[data-theme-icon="moon"]').toggleAttribute('hidden', state.theme !== 'light');
   renderMarketStatus();
 }
 
@@ -294,42 +299,36 @@ function expireMarketData() {
 
 function renderTabs() {
   const nav = $('portfolio-tabs');
+  const list = $('portfolio-tab-list');
   const portfolios = state.store.portfolios;
-  const shouldShow = state.mode === 'monitor' && portfolios.length > 1;
+  const shouldShow = state.mode === 'monitor';
   nav.hidden = !shouldShow;
-  $('top-add').hidden = state.mode !== 'monitor' || portfolios.length > 1;
   if (!shouldShow) {
-    nav.replaceChildren();
+    list.replaceChildren();
     state.tabsFingerprint = '';
     return;
   }
   const fingerprint = portfolios.map((item) => `${item.id}\u0000${item.name}`).join('\u0001');
   const tabsChanged = state.tabsFingerprint !== fingerprint;
   if (tabsChanged) {
-    nav.replaceChildren();
+    list.replaceChildren();
     for (const item of portfolios) {
       const tab = make('button', 'portfolio-tab');
       tab.type = 'button';
       tab.dataset.portfolioId = item.id;
       tab.title = item.name;
       tab.textContent = item.name;
-      nav.append(tab);
+      list.append(tab);
     }
-    const add = make('button', 'portfolio-tab tab-add', '＋');
-    add.type = 'button';
-    add.dataset.action = 'add-portfolio';
-    add.setAttribute('aria-label', t('addPortfolio'));
-    add.title = t('addPortfolio');
-    nav.append(add);
     state.tabsFingerprint = fingerprint;
   }
-  for (const tab of nav.querySelectorAll('[data-portfolio-id]')) {
+  for (const tab of list.querySelectorAll('[data-portfolio-id]')) {
     const active = tab.dataset.portfolioId === state.activePortfolioId;
     tab.classList.toggle('active', active);
     tab.setAttribute('aria-current', active ? 'page' : 'false');
   }
   if (tabsChanged || state.lastRenderedTab !== state.activePortfolioId) {
-    nav.querySelector(`[data-portfolio-id="${CSS.escape(state.activePortfolioId || '')}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    list.querySelector(`[data-portfolio-id="${CSS.escape(state.activePortfolioId || '')}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     state.lastRenderedTab = state.activePortfolioId;
   }
 }
@@ -1005,15 +1004,13 @@ function bindEvents() {
     if (state.mode === 'monitor') { state.tabsFingerprint = ''; renderTabs(); renderMonitor(); }
     else { renderEditor(); }
   });
-  $('theme').addEventListener('change', () => {
-    state.theme = $('theme').value === 'light' ? 'light' : 'dark';
+  $('theme-toggle').addEventListener('click', () => {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
     persistPreferences(); applyLanguageAndTheme();
   });
   $('refresh-market').addEventListener('click', () => void refreshMarket());
-  $('top-add').addEventListener('click', openNewPortfolio);
+  $('add-portfolio').addEventListener('click', openNewPortfolio);
   $('portfolio-tabs').addEventListener('click', (event) => {
-    const add = event.target.closest('[data-action="add-portfolio"]');
-    if (add) { openNewPortfolio(); return; }
     const tab = event.target.closest('[data-portfolio-id]');
     if (tab && tab.dataset.portfolioId !== state.activePortfolioId) updateActivePortfolio(tab.dataset.portfolioId);
   });

@@ -11,6 +11,7 @@ const CACHE_UPGRADE_RELEASES = [
   { name: 'v3', commit: '3ba145464f7ffc23827db38a0260d18eead27389' },
   { name: 'F5', commit: '2877b331885c7e97f946092c486778b2dd751a53' }
 ];
+const webkitMouseTransforms = new WeakMap();
 
 function collateralBody(ratios = {}) {
   return { retCode: 0, retMsg: 'OK', time: Date.now(), result: {
@@ -186,6 +187,83 @@ async function activate(page, selector) {
   await locator.focus();
   await locator.press('Enter');
 }
+async function armTrustedClickCapture(page) {
+  await page.evaluate(() => {
+    window.__lastTrustedClick = null;
+    document.addEventListener('click', (event) => {
+      const button = event.target instanceof Element ? event.target.closest('button') : null;
+      window.__lastTrustedClick = {
+        trusted: event.isTrusted,
+        buttonId: button?.id || '',
+        portfolioId: button?.dataset.portfolioId || ''
+      };
+    }, { once: true, capture: true });
+  });
+}
+async function assertTrustedClickOn(page, locator) {
+  const expected = await locator.evaluate((element) => ({ id: element.id || '', portfolioId: element.dataset.portfolioId || '' }));
+  const actual = await page.evaluate(() => window.__lastTrustedClick);
+  expect(actual?.trusted).toBe(true);
+  expect(actual?.buttonId).toBe(expected.id);
+  expect(actual?.portfolioId).toBe(expected.portfolioId);
+}
+async function tap(page, selector) {
+  const locator = typeof selector === 'string' ? page.locator(selector) : selector;
+  await expect(locator).toBeVisible();
+  await expect(locator).toBeEnabled();
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Cannot tap a control without a visible bounding box.');
+  await armTrustedClickCapture(page);
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  await assertTrustedClickOn(page, locator);
+}
+async function pointerClick(page, selector) {
+  const locator = typeof selector === 'string' ? page.locator(selector) : selector;
+  await expect(locator).toBeVisible();
+  await expect(locator).toBeEnabled();
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Cannot click a control without a visible bounding box.');
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  const browserName = page.context().browser()?.browserType().name();
+  let transform = { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 };
+  if (browserName === 'webkit') {
+    transform = webkitMouseTransforms.get(page);
+    if (!transform) {
+      // The bundled headless WebKit places its view off-screen and maps input
+      // coordinates through a scale/offset. Measure that mapping using real
+      // clicks in the empty left gutter, then convert the target CSS point.
+      await page.evaluate(() => {
+        window.__mouseClickSamples = [];
+        document.addEventListener('click', (event) => {
+          window.__mouseClickSamples.push({ x: event.clientX, y: event.clientY, trusted: event.isTrusted });
+        }, true);
+      });
+      await page.mouse.click(2, 2);
+      await page.mouse.click(150, 130);
+      const samples = await page.evaluate(() => window.__mouseClickSamples);
+      if (samples.length < 2 || !samples[0].trusted || !samples[1].trusted) throw new Error('Could not calibrate WebKit mouse coordinates using trusted clicks.');
+      const scaleX = (samples[1].x - samples[0].x) / 148;
+      const scaleY = (samples[1].y - samples[0].y) / 128;
+      if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || Math.abs(scaleX) < 0.1 || Math.abs(scaleY) < 0.1) {
+        throw new Error('WebKit mouse coordinate calibration was invalid.');
+      }
+      transform = {
+        scaleX,
+        scaleY,
+        offsetX: samples[0].x - scaleX * 2,
+        offsetY: samples[0].y - scaleY * 2
+      };
+      webkitMouseTransforms.set(page, transform);
+    }
+  }
+  const clickX = (x - transform.offsetX) / transform.scaleX;
+  const clickY = (y - transform.offsetY) / transform.scaleY;
+  await armTrustedClickCapture(page);
+  await page.mouse.click(clickX, clickY);
+  await assertTrustedClickOn(page, locator);
+}
 async function confirmPortfolio(page, { name = 'Main', ltv = '70', assets = [['BTC', '1']] } = {}) {
   await page.locator('#portfolio-name').fill(name);
   for (let index = 0; index < assets.length; index++) {
@@ -210,6 +288,11 @@ async function confirmPortfolio(page, { name = 'Main', ltv = '70', assets = [['B
   await expect(page.locator('#monitor-screen')).toBeVisible();
   await expect(page.locator('#metric-ltv')).not.toHaveText('—');
 }
+async function setTheme(page, theme) {
+  const root = page.locator('html');
+  if (await root.getAttribute('data-theme') !== theme) await activate(page, '#theme-toggle');
+  await expect(root).toHaveAttribute('data-theme', theme);
+}
 async function confirmLegacyV3Portfolio(page, { ltv = '70', assets = [['BTC', '0.5'], ['ETH', '2']] } = {}) {
   await expect(page.locator('#market-status-text')).toContainText(/XAUT|assets|активов|aktywa/i);
   await expect(page.locator('#asset-list .entry-card')).toHaveCount(1);
@@ -224,7 +307,7 @@ async function confirmLegacyV3Portfolio(page, { ltv = '70', assets = [['BTC', '0
   await expect(page.locator('#liquidation-prices .threshold-card')).toHaveCount(assets.length * 3);
 }
 async function createSecondPortfolio(page, { name = 'Second', coin = 'ETH', quantity = '10', ltv = '70' } = {}) {
-  const plus = page.locator('#top-add:visible, #portfolio-tabs [data-action="add-portfolio"]:visible').first();
+  const plus = page.locator('#add-portfolio');
   await activate(page, plus);
   await confirmPortfolio(page, { name, ltv, assets: [[coin, quantity]] });
 }
@@ -351,29 +434,153 @@ test('a missing imported JavaScript module leaves the static recovery message vi
   await expect(page.locator('#editor-screen')).toBeHidden();
 });
 
-test('accessible add-portfolio button creates a second portfolio at 320, 360, 390, and 430 pixel widths', async ({ browser }) => {
+test('portfolio tabs and the fixed add button work at 320, 360, 390, and 430 pixel widths', async ({ browser }) => {
   for (const width of [320, 360, 390, 430]) {
     const page = await browser.newPage({ viewport: { width, height: 780 } });
     const { errors } = await start(page);
     await page.locator('#language').selectOption('en');
     await confirmPortfolio(page, { name: 'First', ltv: '60', assets: [['BTC', '1']] });
-    const topAdd = page.locator('#top-add');
-    await expect(topAdd).toBeVisible();
-    await expect(topAdd).toBeEnabled();
-    await expect(topAdd).toHaveAttribute('aria-label', 'Add portfolio');
-    await activate(page, topAdd);
+    await expect(page.locator('#portfolio-tabs')).toBeVisible();
+    await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveCount(1);
+    const add = page.locator('#add-portfolio');
+    await expect(add).toBeVisible();
+    await expect(add).toBeEnabled();
+    await expect(add).toHaveAttribute('aria-label', 'Add portfolio');
+    await activate(page, add);
     await expect(page.locator('#editor-screen')).toBeVisible();
-    await expect(topAdd).toBeHidden();
+    await expect(page.locator('#portfolio-tabs')).toBeHidden();
+    await expect(add).toBeHidden();
     await confirmPortfolio(page, { name: `Second ${width}`, ltv: '65', assets: [['ETH', '2']] });
     await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveCount(2);
-    await expect(topAdd).toBeHidden();
-    const tabAdd = page.locator('#portfolio-tabs [data-action="add-portfolio"]');
-    await expect(tabAdd).toHaveAttribute('aria-label', 'Add portfolio');
-    await expect(tabAdd).toBeVisible();
-    await expect(tabAdd).toBeEnabled();
+    await expect(add).toHaveAttribute('aria-label', 'Add portfolio');
+    await expect(add).toBeVisible();
+    await expect(add).toBeEnabled();
+    const position = await page.evaluate(() => {
+      const nav = document.querySelector('#portfolio-tabs').getBoundingClientRect();
+      const button = document.querySelector('#add-portfolio').getBoundingClientRect();
+      return { navRight: nav.right, buttonRight: button.right, width: button.width, height: button.height, documentWidth: document.documentElement.scrollWidth };
+    });
+    expect(position.buttonRight).toBeCloseTo(position.navRight, 0);
+    expect(position.width).toBe(44);
+    expect(position.height).toBe(44);
+    expect(position.documentWidth).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
     await page.close();
   }
+});
+
+test('long portfolio names remain selectable and only the tab list scrolls', async ({ page }) => {
+  const { errors } = await start(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const firstName = 'Primary long portfolio name for mobile display and scrolling';
+  const secondName = 'Second portfolio with a longer descriptive name';
+  await confirmPortfolio(page, { name: firstName, ltv: '60', assets: [['BTC', '1']] });
+  await createSecondPortfolio(page, { name: secondName, coin: 'ETH', quantity: '2', ltv: '65' });
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id].active')).toHaveAttribute('title', secondName);
+  await activate(page, page.locator('#portfolio-tabs [data-portfolio-id]').first());
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id].active')).toHaveAttribute('title', firstName);
+  const layout = await page.evaluate(() => {
+    const root = document.querySelector('#portfolio-tabs').getBoundingClientRect();
+    const list = document.querySelector('#portfolio-tab-list').getBoundingClientRect();
+    const active = document.querySelector('#portfolio-tabs [data-portfolio-id].active').getBoundingClientRect();
+    const plus = document.querySelector('#add-portfolio').getBoundingClientRect();
+    return { viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, rootRight: root.right, listLeft: list.left, listRight: list.right, activeLeft: active.left, activeRight: active.right, plusRight: plus.right, plusWidth: plus.width };
+  });
+  expect(layout.documentWidth).toBeLessThanOrEqual(layout.viewport);
+  expect(layout.plusWidth).toBe(44);
+  expect(layout.plusRight).toBeCloseTo(layout.rootRight, 0);
+  expect(layout.activeLeft).toBeGreaterThanOrEqual(layout.listLeft - 1);
+  expect(layout.activeRight).toBeLessThanOrEqual(layout.listRight + 1);
+  expect(errors).toEqual([]);
+});
+
+test('theme toggle persists after reload and does not change an editor draft', async ({ page }) => {
+  const { errors } = await start(page);
+  await page.locator('#language').selectOption('en');
+  await confirmPortfolio(page, { name: 'Confirmed name', ltv: '70', assets: [['BTC', '1']] });
+  const savedBefore = await page.evaluate(() => localStorage.getItem('bybit-ltv-calculator.current.v4'));
+  await activate(page, '#edit-open');
+  await page.locator('#portfolio-name').fill('Unconfirmed draft name');
+  await page.locator('#current-ltv').fill('72');
+  await activate(page, '#theme-toggle');
+  await expect(page.locator('#editor-screen')).toBeVisible();
+  await expect(page.locator('#portfolio-name')).toHaveValue('Unconfirmed draft name');
+  await expect(page.locator('#current-ltv')).toHaveValue('72');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  expect(await page.evaluate(() => localStorage.getItem('bybit-ltv-calculator.current.v4'))).toBe(savedBefore);
+  await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-label', 'Switch to dark theme');
+  await page.reload();
+  await expect(page.locator('#monitor-screen')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveText(['Confirmed name']);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')).portfolios[0].reference.ltv)).toBe(70);
+  expect(errors).toEqual([]);
+});
+
+test('real pointer clicks and touchscreen taps activate the theme, refresh, add, and portfolio controls', async ({ browser, page }) => {
+  const mousePage = page;
+  const mouseRun = await start(mousePage);
+  await mousePage.locator('#language').selectOption('en');
+  await confirmPortfolio(mousePage, { name: 'Mouse first', ltv: '60', assets: [['BTC', '1']] });
+
+  await pointerClick(mousePage, '#theme-toggle');
+  await expect(mousePage.locator('html')).toHaveAttribute('data-theme', 'light');
+  await pointerClick(mousePage, '#theme-toggle');
+  await expect(mousePage.locator('html')).toHaveAttribute('data-theme', 'dark');
+  let requests = mouseRun.api.requestCount();
+  await pointerClick(mousePage, '#refresh-market');
+  await expect.poll(() => mouseRun.api.requestCount(), { timeout: 4000 }).toBeGreaterThan(requests);
+  await pointerClick(mousePage, '#add-portfolio');
+  await expect(mousePage.locator('#editor-screen')).toBeVisible();
+  await confirmPortfolio(mousePage, { name: 'Mouse second', ltv: '65', assets: [['ETH', '2']] });
+  await pointerClick(mousePage, mousePage.locator('#portfolio-tabs [data-portfolio-id]').first());
+  await expect(mousePage.locator('#portfolio-tabs [data-portfolio-id].active')).toHaveText('Mouse first');
+  expect(mouseRun.errors).toEqual([]);
+
+  const touchContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const touchPage = await touchContext.newPage();
+  const touchRun = await start(touchPage);
+  await touchPage.locator('#language').selectOption('en');
+  await confirmPortfolio(touchPage, { name: 'Touch first', ltv: '60', assets: [['BTC', '1']] });
+
+  requests = touchRun.api.requestCount();
+  await tap(touchPage, '#refresh-market');
+  await expect.poll(() => touchRun.api.requestCount()).toBe(requests + 3);
+  await tap(touchPage, '#theme-toggle');
+  await expect(touchPage.locator('html')).toHaveAttribute('data-theme', 'light');
+  await tap(touchPage, '#theme-toggle');
+  await expect(touchPage.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await tap(touchPage, '#add-portfolio');
+  await expect(touchPage.locator('#editor-screen')).toBeVisible();
+  await confirmPortfolio(touchPage, { name: 'Touch second', ltv: '65', assets: [['ETH', '2']] });
+  await tap(touchPage, touchPage.locator('#portfolio-tabs [data-portfolio-id]').first());
+  await expect(touchPage.locator('#portfolio-tabs [data-portfolio-id].active')).toHaveText('Touch first');
+  expect(touchRun.errors).toEqual([]);
+  await touchContext.close();
+});
+
+test('portfolio navigation stays visible for one portfolio and returns to an empty editor after deletion', async ({ page }) => {
+  const { errors } = await start(page);
+  await expect(page.locator('#portfolio-tabs')).toBeHidden();
+  await expect(page.locator('#add-portfolio')).toBeHidden();
+  await confirmPortfolio(page, { name: 'First portfolio', ltv: '60', assets: [['BTC', '1']] });
+  await expect(page.locator('#portfolio-tabs')).toBeVisible();
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveText(['First portfolio']);
+  await createSecondPortfolio(page, { name: 'Second portfolio', coin: 'ETH', quantity: '2', ltv: '65' });
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveCount(2);
+  await activate(page, '#edit-open');
+  await activate(page, '#delete-open');
+  await activate(page, '#delete-confirm-button');
+  await expect(page.locator('#portfolio-tabs')).toBeVisible();
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveText(['First portfolio']);
+  await expect(page.locator('#add-portfolio')).toBeVisible();
+  await activate(page, '#edit-open');
+  await activate(page, '#delete-open');
+  await activate(page, '#delete-confirm-button');
+  await expect(page.locator('#editor-screen')).toBeVisible();
+  await expect(page.locator('#portfolio-tabs')).toBeHidden();
+  await expect(page.locator('#add-portfolio')).toBeHidden();
+  expect(errors).toEqual([]);
 });
 
 test('asset details preserve the individual-solver limit when that asset cannot reach a threshold at zero', async ({ page }) => {
@@ -415,13 +622,15 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
   for (const locale of ['ru', 'en', 'uk', 'pl']) {
     await page.locator('#language').selectOption(locale);
     for (const theme of ['dark', 'light']) {
-      await page.locator('#theme').selectOption(theme);
+      await setTheme(page, theme);
       for (const [width, height] of [[320, 568], [360, 640], [390, 700], [430, 780], [1280, 900]]) {
         await page.setViewportSize({ width, height });
         const size = await page.evaluate(() => ({
           viewport: innerWidth, document: document.documentElement.scrollWidth, body: document.body.scrollWidth,
           pricesOverflow: [...document.querySelectorAll('#monitor-assets .asset-price')].some((element) => element.scrollWidth > element.clientWidth + 1),
           tableColumns: [...document.querySelectorAll('.asset-table thead th')].map((element) => element.getBoundingClientRect().width),
+          headerControls: [...document.querySelectorAll('#refresh-market, #theme-toggle, #language')].map((element) => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height })),
+          headerIcons: [...document.querySelectorAll('#refresh-market svg, #theme-toggle svg')].filter((element) => !element.hasAttribute('hidden')).map((element) => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height })),
           shortAssetTargets: [...document.querySelectorAll('#monitor-assets .asset-summary')]
             .filter((element) => element.getBoundingClientRect().height < 44)
             .map((element) => element.getBoundingClientRect().toJSON()),
@@ -449,6 +658,15 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
         expect(size.pricesOverflow).toBe(false);
         expect(size.unsupportedTypography, JSON.stringify({ width, locale, theme, typography: size.unsupportedTypography })).toEqual([]);
         expect(size.tableColumns).toHaveLength(3);
+        expect(size.headerControls).toHaveLength(3);
+        for (const control of size.headerControls) {
+          expect(control.width).toBe(44);
+          expect(control.height).toBe(44);
+        }
+        for (const icon of size.headerIcons) {
+          expect(icon.width).toBe(24);
+          expect(icon.height).toBe(24);
+        }
         expect(size.shortAssetTargets).toEqual([]);
         const tableWidth = size.tableColumns.reduce((sum, width) => sum + width, 0);
         expect(size.tableColumns[0] / tableWidth).toBeCloseTo(0.4, 1);
@@ -475,12 +693,12 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
   }
   await page.setViewportSize({ width: 390, height: 700 });
   await page.locator('#language').selectOption('ru');
-  await page.locator('#theme').selectOption('dark');
+  await setTheme(page, 'dark');
   await page.locator('html').screenshot({ path: '/tmp/bybit-ltv-f5-monitor-dark.png' });
   await activate(page, '#edit-open');
   await page.screenshot({ path: '/tmp/bybit-ltv-f5-editor.png', fullPage: true });
   await activate(page, '#cancel-edit');
-  await page.locator('#theme').selectOption('light');
+  await setTheme(page, 'light');
   await page.locator('html').screenshot({ path: '/tmp/bybit-ltv-f5-monitor-light.png' });
   expect(errors).toEqual([]);
 });
@@ -493,7 +711,7 @@ test('typography stays on the 15/18/32 px scale and the editor actions remain us
   for (const locale of ['ru', 'en', 'uk', 'pl']) {
     await page.locator('#language').selectOption(locale);
     for (const theme of ['dark', 'light']) {
-      await page.locator('#theme').selectOption(theme);
+      await setTheme(page, theme);
       for (const [width, height] of [[320, 568], [360, 640], [390, 700], [430, 780], [1280, 900]]) {
         await page.setViewportSize({ width, height });
         const editorMetrics = await page.evaluate(() => {
@@ -702,10 +920,19 @@ test('adding a portfolio is blocked accessibly at the MAX_PORTFOLIOS limit', asy
   await page.reload();
   await page.locator('#language').selectOption('en');
   await expect(page.locator('#monitor-screen')).toBeVisible();
-  await page.locator('#portfolio-tabs').evaluate((nav) => { nav.scrollLeft = nav.scrollWidth; });
-  const plus = page.locator('#portfolio-tabs [data-action="add-portfolio"]');
+  await page.locator('#portfolio-tab-list').evaluate((list) => { list.scrollLeft = list.scrollWidth; });
+  const plus = page.locator('#add-portfolio');
   await expect(plus).toBeVisible();
   await expect(plus).toBeEnabled();
+  const pinned = await page.evaluate(() => {
+    const nav = document.querySelector('#portfolio-tabs').getBoundingClientRect();
+    const button = document.querySelector('#add-portfolio').getBoundingClientRect();
+    const list = document.querySelector('#portfolio-tab-list');
+    return { navRight: nav.right, buttonRight: button.right, buttonWidth: button.width, listOverflows: list.scrollWidth > list.clientWidth };
+  });
+  expect(pinned.listOverflows).toBe(true);
+  expect(pinned.buttonWidth).toBe(44);
+  expect(pinned.buttonRight).toBeCloseTo(pinned.navRight, 0);
   await activate(page, plus);
   await expect(page.locator('#monitor-screen')).toBeVisible();
   await expect(page.locator('#toast')).toBeVisible();
@@ -968,7 +1195,7 @@ test('migration restores confirmed v3 into monitoring, retains v3 bytes, and ope
   const migrated = await page.evaluate(() => ({ old: localStorage.getItem('bybit-ltv-calculator.current.v3'), next: JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')) }));
   expect(migrated.old).toBe(raw);
   expect(migrated.next.portfolios[0].portfolio.collateral[0].id).toBe('legacy-btc');
-  await expect(page.locator('#theme')).toHaveValue('light');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   expect(api.requestCount()).toBe(3);
   expect(errors).toEqual([]);
 });
@@ -998,21 +1225,33 @@ test('all locales and themes are usable and risk colors follow the fixed product
   const { errors } = await start(page);
   await confirmPortfolio(page, { name: 'Locale test', ltv: '70', assets: [['BTC', '1']] });
   const statuses = { ru: 'Данные актуальны', en: 'Data current', uk: 'Дані актуальні', pl: 'Dane aktualne' };
+  const themeActions = {
+    ru: { dark: 'Включить светлую тему', light: 'Включить тёмную тему' },
+    en: { dark: 'Switch to light theme', light: 'Switch to dark theme' },
+    uk: { dark: 'Увімкнути світлу тему', light: 'Увімкнути темну тему' },
+    pl: { dark: 'Włącz jasny motyw', light: 'Włącz ciemny motyw' }
+  };
   for (const locale of ['ru', 'en', 'uk', 'pl']) {
     await page.locator('#language').selectOption(locale);
     await expect(page.locator('#monitor-screen')).toBeVisible();
     await expect(page.locator('#market-status-text')).toHaveText(statuses[locale]);
     await expect(page.locator('#joint-risk .risk-column')).toHaveCount(3);
     await expect(page.locator('#portfolio-details summary')).toBeVisible();
+    await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-label', themeActions[locale].dark);
+    await expect(page.locator('#theme-toggle [data-theme-icon="sun"]')).toBeVisible();
+    await expect(page.locator('#theme-toggle [data-theme-icon="moon"]')).toBeHidden();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
     expect(overflow).toBe(true);
-    await page.locator('#theme').selectOption('light');
+    await setTheme(page, 'light');
     await expect(page.locator('#market-status-text')).toHaveText(statuses[locale]);
-    await page.locator('#theme').selectOption('dark');
+    await expect(page.locator('#theme-toggle')).toHaveAttribute('aria-label', themeActions[locale].light);
+    await expect(page.locator('#theme-toggle [data-theme-icon="sun"]')).toBeHidden();
+    await expect(page.locator('#theme-toggle [data-theme-icon="moon"]')).toBeVisible();
+    await setTheme(page, 'dark');
   }
   const dark = await page.locator('#risk-label').evaluate((element) => getComputedStyle(element.previousElementSibling).color);
   expect(dark).toBe('rgb(99, 205, 170)');
-  await page.locator('#theme').selectOption('light');
+  await setTheme(page, 'light');
   const light = await page.locator('#risk-label').evaluate((element) => getComputedStyle(element.previousElementSibling).color);
   expect(light).toBe('rgb(22, 140, 104)');
   expect(errors).toEqual([]);
@@ -1033,7 +1272,7 @@ test('all four LTV states and their warning colors match the thresholds in both 
   };
   await confirmPortfolio(page, { name: 'Risk states', ltv: cases[0].ltv, assets: [['BTC', '1']] });
   for (const theme of ['dark', 'light']) {
-    await page.locator('#theme').selectOption(theme);
+    await setTheme(page, theme);
     for (const item of cases) {
       await activate(page, '#edit-open');
       await page.locator('#current-ltv').fill(item.ltv);
@@ -1109,12 +1348,14 @@ test('deleting the active portfolio selects the nearest remaining and deleting t
   await activate(page, '#delete-open');
   await activate(page, '#delete-confirm-button');
   await expect(page.locator('#monitor-screen')).toBeVisible();
-  await expect(page.locator('#portfolio-tabs')).toBeHidden();
-  await expect(page.locator('#top-add')).toBeVisible();
+  await expect(page.locator('#portfolio-tabs')).toBeVisible();
+  await expect(page.locator('#portfolio-tabs [data-portfolio-id]')).toHaveText(['First']);
+  await expect(page.locator('#add-portfolio')).toBeVisible();
   await activate(page, '#edit-open');
   await activate(page, '#delete-open');
   await activate(page, '#delete-confirm-button');
   await expect(page.locator('#editor-screen')).toBeVisible();
+  await expect(page.locator('#portfolio-tabs')).toBeHidden();
   const empty = await page.evaluate(() => JSON.parse(localStorage.getItem('bybit-ltv-calculator.current.v4')));
   expect(empty).toEqual({ schemaVersion: 4, activePortfolioId: null, portfolios: [] });
   expect(errors).toEqual([]);

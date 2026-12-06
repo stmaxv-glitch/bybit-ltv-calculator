@@ -11,6 +11,12 @@ The interface has two exclusive states:
 
 At startup, the selected confirmed record opens in monitoring. If there is no confirmed record, the app opens editing. The monitor has no editable financial fields.
 
+## Monitor navigation and display controls
+
+In monitoring mode, `#portfolio-tabs` is always visible for a confirmed portfolio, including a single portfolio. Its `#portfolio-tab-list` is the only horizontally scrollable part; the `#add-portfolio` button remains fixed at the right edge. The tab row and add button are hidden in editing mode, which keeps navigation out of the isolated draft flow. The active tab is scrolled into view after portfolio selection.
+
+The header contains exactly three controls after the title: market refresh, theme toggle, and language select. Refresh and theme controls use inline 24 px SVGs with `currentColor`; all controls and the portfolio add button occupy 44 × 44 px. The language select keeps its native menu while showing only the two-letter locale code. The theme button toggles dark/light directly and stores the value in the existing `bybit-ltv-calculator.preferences.v3` preferences object. Its icon shows the active theme (sun for dark, moon for light), while its localized accessible name describes the next action. Theme changes update document theme and preference only; they do not render or replace the active monitor or editor draft.
+
 The monitor table has three columns: asset (40%), current price (30%), and conditional liquidation price (30%). The confirmation-time prices remain in `reference.prices` for financial-reference compatibility; they are not rendered in the table.
 
 ## Typography and editor actions
@@ -153,7 +159,7 @@ npm run build
 node scripts/api_check.mjs
 ```
 
-`npm test` runs Node's built-in unit test runner and the browser suite in Chromium and WebKit. Browser checks cover the joint solver, v3-to-v4 migration, multiple portfolios, shared polling, independent failures, data freshness, draft/cancel behavior, all locales and themes, mobile widths, the fixed typography scale and editor action row, startup failure messaging, and cached upgrades from the pinned v3 commit `3ba145464f7ffc23827db38a0260d18eead27389` and F5 commit `2877b331885c7e97f946092c486778b2dd751a53`. Each upgrade uses the same browser context without clearing cache or local storage and verifies that the financial reference survives. CI fetches complete history so the pinned commit snapshots are available. The browser suite writes review screenshots to `/tmp` so they are not included in the repository.
+`npm test` runs Node's built-in unit test runner and the browser suite in Chromium and WebKit. Browser checks cover the joint solver, v3-to-v4 migration, portfolio transitions from empty to one and multiple records and back, fixed add-button placement with overflowing and long tab names, shared polling, independent failures, data freshness, draft/cancel behavior, theme persistence and draft isolation, all locales and themes, mobile widths, the fixed typography scale and editor action row, trusted pointer clicks and touchscreen taps for the theme, refresh, add, and portfolio navigation controls, startup failure messaging, and cached upgrades from the pinned v3 commit `3ba145464f7ffc23827db38a0260d18eead27389` and F5 commit `2877b331885c7e97f946092c486778b2dd751a53`. In this host's bundled headless WebKit, raw Playwright viewport mouse coordinates do not match the trusted DOM event coordinates even on a bare page. The pointer test measures the mapping using trusted clicks in the empty left gutter, then verifies each target received a trusted click; it does not force actions, dispatch DOM events, or substitute keyboard activation. Each upgrade uses the same browser context without clearing cache or local storage and verifies that the financial reference survives. CI fetches complete history so the pinned commit snapshots are available. The browser suite writes review screenshots to `/tmp` so they are not included in the repository.
 
 The live API check verifies Bybit's current collateral allowlist and tiers, XAUT, and observed USD prices for BTC, ETH, XAUT, USDT, and USDC. Asset counts and response timestamps vary with Bybit's current data.
 

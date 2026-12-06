@@ -11,7 +11,7 @@ Bybit LTV Monitor is an independent, static browser calculator for Bybit Crypto 
 3. Confirm the portfolio. Confirmation records the current USD prices and infers one USD debt amount from the LTV and adjusted collateral value.
 4. Review the current LTV, collateral value, debt, and each asset's conditional liquidation price in the **Asset · Now · Liq.** table. Open an asset row for tier details and individual thresholds.
 
-Create another portfolio with **+**. Editing happens in a draft. **Save name only** changes the label without changing the saved LTV reference. **Confirm financial parameters** records fresh prices and recalculates the fixed USD debt, even when the entered LTV is unchanged. **Cancel** discards the draft. Portfolios are independent positions and do not combine collateral or debt.
+The monitor always shows a portfolio tab row, even when only one portfolio exists. Use the fixed **+** button at the row's right edge to create another portfolio; only the tab list scrolls when there are many. The header has market refresh, a one-click dark/light theme toggle, and a language menu. Editing happens in an isolated draft. **Save name only** changes the label without changing the saved LTV reference. **Confirm financial parameters** records fresh prices and recalculates the fixed USD debt, even when the entered LTV is unchanged. **Cancel** discards the draft. Portfolios are independent positions and do not combine collateral or debt.
 
 The monitor uses a compact three-column table. In the editor, **Cancel**, **Name only**, and **Save** stay together in one action row; full action descriptions remain available to assistive technology. Typography uses a consistent 15, 18, and 32 px scale.
 

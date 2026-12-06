@@ -15,14 +15,23 @@
       <header class="topbar">
         <h1 class="brand" data-i18n="appName">Bybit LTV</h1>
         <div class="toolbar" data-i18n-aria-label="displayControls" aria-label="Display controls">
-          <button class="icon-button" id="refresh-market" type="button" data-i18n-title="refreshMarket" data-i18n-aria-label="refreshMarket" aria-label="Refresh market data" title="Refresh market data">↻</button>
-          <label class="toolbar-control"><span class="visually-hidden" data-i18n="theme">Theme</span><select id="theme" aria-label="Theme"><option value="dark">◐</option><option value="light">☼</option></select></label>
-          <label class="toolbar-control language-control"><span class="visually-hidden" data-i18n="language">Language</span><select id="language" aria-label="Language"><option value="ru">RU</option><option value="en">EN</option><option value="uk">UK</option><option value="pl">PL</option></select></label>
-          <button class="icon-button top-add" id="top-add" type="button" data-i18n-title="addPortfolio" data-i18n-aria-label="addPortfolio" aria-label="Add portfolio" title="Add portfolio">＋</button>
+          <button class="icon-button" id="refresh-market" type="button" data-i18n-title="refreshMarket" data-i18n-aria-label="refreshMarket" aria-label="Refresh market data" title="Refresh market data">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 1-2-4.9L20 12"/></svg>
+          </button>
+          <button class="icon-button" id="theme-toggle" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+            <svg data-theme-icon="sun" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+            <svg data-theme-icon="moon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M20.2 15.4A8.5 8.5 0 0 1 8.6 3.8 8.5 8.5 0 1 0 20.2 15.4Z"/></svg>
+          </button>
+          <label class="toolbar-control language-control"><span class="visually-hidden" data-i18n="language">Language</span><select id="language" data-i18n-aria-label="language" aria-label="Language"><option value="ru">RU</option><option value="en">EN</option><option value="uk">UK</option><option value="pl">PL</option></select></label>
         </div>
       </header>
 
-      <nav class="portfolio-tabs" id="portfolio-tabs" data-i18n-aria-label="portfolioTabs" aria-label="Portfolios" hidden></nav>
+      <nav class="portfolio-tabs" id="portfolio-tabs" data-i18n-aria-label="portfolioTabs" aria-label="Portfolios" hidden>
+        <div class="portfolio-tab-list" id="portfolio-tab-list"></div>
+        <button class="icon-button tab-add" id="add-portfolio" type="button" data-i18n-title="addPortfolio" data-i18n-aria-label="addPortfolio" aria-label="Add portfolio" title="Add portfolio">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </nav>
 
       <main>
         <div class="startup-error" id="startup-error" role="alert" aria-live="assertive">

@@ -2,111 +2,137 @@
 
 ## Scope and runtime
 
-The application models Bybit Crypto Loans Flexible Rate Loan only. It is a static HTML, CSS, and JavaScript ES module application with no backend and no runtime dependencies. It does not use UTA, Futures, Fixed Rate product thresholds, Premier Loans, Lite Loan, or other lending products. The only development dependency is Playwright for browser tests.
+The app models Bybit Crypto Loans Flexible Rate Loan only. It is a static HTML, CSS, and JavaScript ES module application with no backend and no runtime dependencies. It does not model UTA, Futures, Fixed Rate product thresholds, Premier Loans, Lite Loan, loan interest accrual, liquidation ordering, or conversion fees. Playwright is a development dependency for browser testing.
+
+The interface has two exclusive states:
+
+- **Editing** uses an in-memory draft. The v4 record is not changed until successful confirmation. Cancel discards the draft. **Save name only** updates the saved name without touching the financial reference, even if a separate financial draft is open. **Confirm financial parameters** always validates current inputs and fresh API data, then creates a new LTV reference and USD debt even when the numeric LTV did not change.
+- **Monitoring** shows one confirmed portfolio and its independent metrics. Switching tabs selects another stored record without an API request. One shared market snapshot updates every portfolio calculation.
+
+At startup, the selected confirmed record opens in monitoring. If there is no confirmed record, the app opens editing. The monitor has no editable financial fields.
 
 ## Mathematical model
 
-All prices and values are normalized to USD. For collateral asset `i`, let `q_i` be its quantity and `P_i` its current USD price:
+All values use observed USD prices. For asset `i`, with quantity `q_i` and current USD price `P_i`:
 
 ```text
 GrossValue_i = q_i × P_i
 AdjustedValue_i = Σ_k max(0, min(GrossValue_i, TierMax_ik) - TierMin_ik) × Ratio_ik
-AdjustedCollateral = Σ_i AdjustedValue_i
+V = Σ_i GrossValue_i
+C = Σ_i AdjustedValue_i
+Share_i = GrossValue_i / V × 100%     (undefined when V = 0)
 ```
 
-Each tier ratio applies only to the corresponding portion of that asset's USD value. Crypto Loans tier boundaries are interpreted as USD value boundaries, not units of the coin. Rows for the same asset are aggregated before applying the tier function. A missing, discontinuous, or exceeded tier range is an error; the calculator does not fill unknown ratios with 100%.
+Each ratio applies only to its corresponding USD value portion. Equal collateral tickers are aggregated before applying the tier schedule. A missing, discontinuous, invalid, or exceeded tier range is an error; the calculator never substitutes a 100% ratio.
 
-The interface accepts Bybit's current account LTV rather than individual loan balances. When the user confirms a reference point, it derives and stores one fixed USD debt amount:
+The user enters the current account LTV from Bybit. On confirmation, the app derives one fixed USD debt amount:
 
 ```text
-ReferenceDebtUSD = ReferenceLTV / 100 × AdjustedCollateralAtReference
+ReferenceDebtUSD = ReferenceLTV / 100 × AdjustedCollateralAtConfirmation
 CurrentLTV = ReferenceDebtUSD / CurrentAdjustedCollateral × 100
 ```
 
-The reference LTV, collateral quantities, asset selection, and USD prices establish that point. A market refresh does not move it. Changing the LTV, quantity, or selected assets marks the reference as needing confirmation. A price or collateral-ratio refresh recalculates the collateral value and LTV while preserving the confirmed USD debt.
+Confirmation records the current observed USD prices as **Entry** prices. They establish the reference point and do not represent purchase history. Market updates and tab switches do not alter the reference debt or entry prices. A later financial edit creates a new reference only after the user confirms it.
 
-For each collateral asset, threshold prices are conditional roots of:
+Bybit's displayed account LTV may include Fixed Rate debt. The app does not split that balance; if the entered LTV includes it, the inferred fixed USD debt represents the full entered account LTV.
+
+### Joint proportional price solver
+
+For each fixed product threshold `T`, the main monitor finds a common multiplier `k` in `[0, 1]`:
 
 ```text
-ReferenceDebtUSD / AdjustedCollateral(price of selected asset; other prices fixed) = TargetLTV / 100
+ReferenceDebtUSD = T / 100 × Σ_i AdjustedValue(q_i × P_i × k)
+JointDrop = (1 - k) × 100%
+ConditionalLiquidationPrice_i = P_i × k_95
 ```
 
-The solver uses the piecewise-linear tier function and considers its price breakpoints. It checks each root's residual and reports states such as already reached, no solution, non-unique solution, insufficient data, price beyond the published tier range, or no finite price. A positive debt with zero adjusted collateral is critical; zero LTV yields no liquidation price. Missing prices and tier data are never treated as zero.
+All collateral USD prices move by the same proportion. Stablecoins participate at their observed USD prices; they are not fixed at one dollar. The model generates `k` breakpoints from every tier boundary, partitions the piecewise-linear function, and solves each relevant segment. It searches from `k = 1` downward so a plateau returns the largest valid `k`, the first threshold contact during a decline. Every accepted root must pass a relative residual check. No finite root, an already reached threshold, zero debt, zero adjusted collateral, missing data, and tier-range errors remain explicit states.
 
-The outputs are estimates. The model keeps USD debt fixed, so it does not model loan-asset price changes or future interest. It reports one asset's conditional threshold with all other collateral prices fixed; it does not claim that one price is an unconditional liquidation price for the full portfolio. Bybit's actual account LTV can combine Flexible and Fixed Rate debt. If the entered LTV includes Fixed Rate debt, the inferred debt represents that combined account and is not split by product.
+For constant collateral ratios and 70% starting LTV, the expected drops are 17.6471% at 85%, 24.7312% at 93%, and 26.3158% at 95%. `src/math.js` also retains the individual-asset solver. It varies one asset while holding other prices fixed; the asset detail view uses it to show individual thresholds. The main table prices always use the joint 95% scenario.
+
+The app displays Bybit's 24-hour delayed-liquidation period as product context. It does not model the account's margin-call history or simulate that period.
 
 ## Flexible Rate Loan profile
 
-`src/products.js` centrally defines the official profile used by the calculator:
+`src/products.js` centrally defines:
 
 | Parameter | Value |
 | --- | ---: |
 | Initial LTV | 80% |
-| Margin Call LTV | 85% |
-| Delayed Liquidation LTV | 93% |
+| Margin call LTV | 85% |
+| Delayed liquidation LTV | 93% |
 | Liquidation LTV | 95% |
-| Delayed-liquidation grace period | 24 hours |
+| Delayed-liquidation period | 24 hours |
 
-Thresholds are not user-configurable. The app estimates the price at which each threshold is reached; it does not simulate the account's 24-hour grace-period history, liquidation ordering, conversion fees, or operational actions by Bybit. See [SOURCES.md](SOURCES.md) for official references and the recorded API tier-unit ambiguity.
+Thresholds are fixed in the UI. See [SOURCES.md](SOURCES.md) for official references and API tier-unit evidence.
 
-## Public Bybit API and market data
+## Shared public Bybit market provider
 
-All requests are public, read-only `GET` requests to `api.bybit.com`. The app uses `fetch` with CORS mode, omitted credentials, and `cache: no-store`; each request has a 10-second timeout. There are no API keys, proxy services, or user portfolio parameters in these requests.
-
-### Collateral allowlist and ratios
-
-```text
-GET /v5/crypto-loan-common/collateral-data
-```
-
-- `currencyLiquidationList` is the dynamic source of approved collateral tickers; the app does not maintain a static asset allowlist.
-- `collateralRatioConfigList` is the source of tier tables. Each configuration's `currencies` value maps to its `collateralRatioList`, whose entries provide `minValue`, `maxValue`, and `collateralRatio`.
-- The app uses this Crypto Loans endpoint and does not import UTA collateral parameters.
-- Bybit's API reference labels `minValue`/`maxValue` generically as quantity, while Crypto Loans help content and examples express tier portions in USD. The implementation uses USD value tiers. `SOURCES.md` records the XAUT response and official USD-tier evidence.
-
-### Prices
+All requests are public, read-only `GET` requests to `api.bybit.com`. The provider uses `fetch` with CORS mode, omitted credentials, `cache: no-store`, and a 10-second timeout. There are no API keys or proxy services.
 
 ```text
 GET /v5/market/tickers?category=linear
 GET /v5/market/tickers?category=spot
+GET /v5/crypto-loan-common/collateral-data
 ```
 
-- The app prefers a Bybit linear ticker's `indexPrice` and converts its quote currency using observed USD prices. USDT and USDC are not assumed to equal USD.
-- Multiple price pairs are selected deterministically: USDT quote first, then USDC, then USD; symbol order breaks ties.
-- If a linear index price is unavailable for an asset, the app uses a Spot `usdIndexPrice`, or a Spot `lastPrice` converted with an observed USD quote rate. The interface labels the selected source and Spot fallback.
-- Price metadata includes the selected source, trading symbol, quote currency, and fetch time. If an observed USD conversion is unavailable, the price is unavailable rather than replaced with a peg or zero.
+One provider fetches all three endpoints once per refresh cycle. The active app refreshes every 15 seconds and performs one initial request; tab count does not create additional polling. A manual refresh obtains one new snapshot and recalculates all stored portfolios.
 
-The app refreshes market and collateral data every 15 seconds while the page is active. Results require relevant prices and ratios no older than 60 seconds. API errors, stale data, and returning from a background tab invalidate prior results until fresh data is loaded. Regional API restrictions, network failures, or CORS can prevent calculation; there is no manual price or ratio mode.
+### Collateral allowlist and ratios
 
-## Local data and privacy
+- `currencyLiquidationList` from the Crypto Loans collateral response is the dynamic allowlist. It includes all assets returned by Bybit, including XAUT; there is no static asset allowlist.
+- `collateralRatioConfigList` is the source of tier tables. Each configuration maps `currencies` to its `collateralRatioList` entries.
+- The app uses Crypto Loans collateral data, not UTA collateral parameters.
+- The API reference describes `minValue` and `maxValue` generically as quantity, while Crypto Loans help content and examples express tier portions in USD. The implementation uses USD value boundaries. See [SOURCES.md](SOURCES.md) for the recorded evidence.
 
-The current portfolio, LTV input, and confirmed reference use the `bybit-ltv-calculator.current.v3` key; display preferences use `bybit-ltv-calculator.preferences.v3`. Storage input is validated and malformed data is discarded. Data stays in the user's browser; it is not included in API requests or sent to an application backend. No account credentials, API keys, analytics, ads, or trackers are used.
+### Prices and freshness
+
+The provider prefers a Bybit linear ticker `indexPrice`, converted with observed USD prices for its quote currency. It does not assume USDT or USDC is equal to USD. Candidate symbols are sorted deterministically: USDT, then USDC, then USD quote; symbol order breaks ties. If no linear index exists, it uses a Spot `usdIndexPrice`, or a Spot `lastPrice` converted using observed quote-to-USD data. Source, symbol, quote currency, and fetch timestamp are retained per price.
+
+The latest successful snapshot is usable for at most 60 seconds. A missing price or tier invalidates only the portfolio that needs it. A failed required market feed, expired snapshot, or return from a background tab hides dynamic results for all portfolios until a fresh snapshot arrives. Stored reference debt and entry prices can remain visible. Missing data is never displayed as a zero price.
+
+Regional API restrictions, network failures, or CORS can prevent calculation. This release has no manual price or coefficient entry mode.
+
+## Local storage and v3 migration
+
+Display settings remain in `bybit-ltv-calculator.preferences.v3`. Portfolio state uses `bybit-ltv-calculator.current.v4`:
+
+```text
+{
+  schemaVersion: 4,
+  activePortfolioId: string | null,
+  portfolios: [{ id, name, portfolio, ltvInput, reference }]
+}
+```
+
+Each record has an independent collateral composition, LTV input, inferred USD debt, entry prices, confirmation time, and reference signature. Portfolio drafts remain in memory and do not overwrite a saved record.
+
+If v4 is absent and a v3 record exists under `bybit-ltv-calculator.current.v3`, the app migrates it into one portfolio named for the saved locale. It preserves row IDs, tickers, quantities, LTV input, reference debt, reference prices, reference time, and signature; it does not recalculate or reconfirm them. The app writes v4, reads it back, validates it, and only then uses it. The original v3 bytes remain untouched. Migration is idempotent because a present valid v4 always takes precedence. A corrupt v4 never falls back to v3. A valid empty v4 remains after the last portfolio is deleted, so deleted v3 data is not reimported.
+
+Unconfirmed or mismatched legacy inputs migrate intact but open in editing. Failed or corrupt storage is reported and not silently replaced. Financial data and display preferences remain in browser storage and are not sent to Bybit or any application server.
 
 ## Project structure
 
 ```text
-index.html                 application shell and semantic markup
-styles.css                 responsive light/dark presentation
-src/app.js                 UI state, rendering, events, refresh and reference capture
+index.html                 semantic application shell
+styles.css                 compact responsive monitor and edit form, light/dark themes
+src/app.js                 UI state, drafts, monitor rendering, shared refresh and calculations
 src/i18n.js                English, Russian, Ukrainian, and Polish dictionaries
-src/market.js              Bybit requests, response validation, prices and collateral normalization
-src/math.js                tier calculations, portfolio LTV and threshold root solving
+src/market.js              Bybit requests, price normalization, collateral allowlist and tiers
+src/math.js                tier calculations, portfolio LTV, joint and individual solvers
 src/products.js            Flexible Rate Loan thresholds, sources and API URLs
-src/storage.js             validated local portfolio and preference persistence
-tests/math.test.mjs        Node unit tests for the mathematical model
+src/storage.js             validated v4 storage and v3 migration
+tests/math.test.mjs        LTV, tier, root, joint solver, and residual tests
 tests/storage-market.test.mjs
-                           storage, validation, and market-data tests
-tests/browser/f3.spec.js   Playwright UI and regression tests
+                           migration, validation, API normalization, and localization tests
+tests/browser/f5.spec.js   Chromium/WebKit UI and regression checks, screenshot capture
 scripts/api_check.mjs      live public API response check
 scripts/build.mjs          static deployment artifact builder
 playwright.config.js       Chromium/WebKit projects and local test server
 package.json               test and build commands
-.github/workflows/pages.yml
-                           GitHub Pages test/build/deploy workflow
-SOURCES.md                 official references and API evidence notes
+.github/workflows/pages.yml GitHub Pages test/build/deploy workflow
+SOURCES.md                 official references and API response evidence
 ```
-
-The runtime application has no external library imports. `package.json` declares Playwright as a development dependency for browser testing.
 
 ## Local development and validation
 
@@ -117,30 +143,25 @@ npm ci
 npx playwright install chromium webkit
 npm test
 npm run build
-```
-
-`npm test` runs Node's built-in unit test runner followed by the Playwright suite in Chromium and WebKit. Playwright starts a local HTTP server on port 4173 as configured in `playwright.config.js`.
-
-To check the live Bybit public API responses separately:
-
-```sh
 node scripts/api_check.mjs
 ```
 
-The live check verifies that the API returns collateral assets and tiers, includes XAUT with a ratio table, provides usable observed USD prices for BTC, ETH, XAUT, USDT, and USDC, and returns valid tier structures. The exact allowlist count and response timestamp vary with Bybit's current data.
+`npm test` runs Node's built-in unit test runner and the browser suite in Chromium and WebKit. Browser checks cover the joint solver, v3-to-v4 migration, multiple portfolios, shared polling, independent failures, data freshness, draft/cancel behavior, all locales and themes, and mobile widths. The browser suite writes review screenshots to `/tmp` so they are not included in the repository.
 
-For manual browser use, serve the source directory over HTTP so ES modules and Bybit requests work:
+The live API check verifies Bybit's current collateral allowlist and tiers, XAUT, and observed USD prices for BTC, ETH, XAUT, USDT, and USDC. Asset counts and response timestamps vary with Bybit's current data.
+
+For manual browser use, serve the repository over HTTP:
 
 ```sh
 python3 -m http.server 8000
 ```
 
-Open `http://localhost:8000`. If Bybit is blocked by region, network, or CORS, the app reports unavailable data and withholds results.
+Open `http://localhost:8000`. ES modules and public API requests require an HTTP origin; `file://` is not supported.
 
-## Build and GitHub Pages deployment
+## Build and GitHub Pages
 
-`npm run build` recreates `dist/` and copies only the static application files: `index.html`, `styles.css`, `.nojekyll`, and the six runtime modules in `src/`. Tests and development documentation are not included in the deployed artifact.
+`npm run build` recreates `dist/` and copies only the static application: `index.html`, `styles.css`, `.nojekyll`, and the six runtime modules in `src/`. Tests and development documentation are not included in the artifact.
 
-The [Pages workflow](.github/workflows/pages.yml) runs on pushes to `main` and on manual dispatch. It uses Node.js 22, installs dependencies and Chromium/WebKit, runs `npm test`, builds the static artifact, and deploys `dist/` to GitHub Pages through the Actions environment. The workflow is configured as the repository's Pages deployment source.
+The [Pages workflow](.github/workflows/pages.yml) runs on pushes to `main` and manual dispatch. It uses Node.js 22, runs the test suite, builds the static artifact, and deploys `dist/` to GitHub Pages. The workflow is configured as the repository's Pages deployment source.
 
 Published application: <https://stmaxv-glitch.github.io/bybit-ltv-calculator/>.

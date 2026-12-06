@@ -4,6 +4,11 @@ function isFinitePositive(value) {
   return Number.isFinite(Number(value)) && Number(value) > 0;
 }
 
+function scaledTolerance(...values) {
+  const scale = Math.max(0, ...values.filter(Number.isFinite).map((value) => Math.abs(value)));
+  return Math.max(Number.MIN_VALUE, scale * 1e-12);
+}
+
 export function validateTiers(tiers) {
   if (!Array.isArray(tiers) || !tiers.length) throw inputError('missing-tiers', 'Для актива не заданы уровни оценки.');
   const normalized = tiers.map((tier) => {
@@ -89,8 +94,8 @@ export function computePortfolio(portfolio, priceOverrides = {}) {
   });
   const collateralGross = collateralRows.reduce((sum, row) => sum + row.gross, 0);
   const collateralAdjusted = collateralRows.reduce((sum, row) => sum + row.adjusted, 0);
-  const ltv = collateralAdjusted > EPS ? debtValue / collateralAdjusted * 100 : debtValue <= EPS ? 0 : Infinity;
-  for (const row of collateralRows) row.share = collateralGross > EPS ? row.gross / collateralGross * 100 : 0;
+  const ltv = collateralAdjusted > 0 ? debtValue / collateralAdjusted * 100 : debtValue === 0 ? 0 : Infinity;
+  for (const row of collateralRows) row.share = collateralGross > 0 ? row.gross / collateralGross * 100 : 0;
   const valid = collateralRows.every((row) => isFinitePositive(row.price));
   return { collateralRows, collateralGross, collateralAdjusted, debtValue, ltv, valid };
 }
@@ -112,7 +117,7 @@ function debtForAssetAt(portfolio) {
 function getPriceBreakpoints(portfolio, asset) {
   const qty = (portfolio.collateral || []).filter((row) => String(row.coin).toUpperCase() === asset)
     .reduce((sum, row) => sum + Number(row.quantity), 0);
-  if (qty <= EPS) return [];
+  if (qty <= 0) return [];
   const points = [];
   const tiers = aggregateCollateral(portfolio.collateral || []).find((row) => row.coin === asset)?.tiers || [];
   for (const tier of tiers) {
@@ -134,15 +139,15 @@ export function solvePriceThreshold(portfolio, assetName, targetLtv, direction =
     const status = error.code === 'tier-range' ? 'tier-range' : ['missing-price', 'missing-debt', 'missing-quantity', 'missing-tiers'].includes(error.code) ? 'insufficient-data' : 'invalid';
     return { status, reason: error.code || 'invalid', roots: [] };
   }
-  if (current.ltv + EPS >= target * 100) return { status: 'already-reached', current, roots: [] };
+  if (current.ltv >= target * 100 - scaledTolerance(current.ltv, target * 100)) return { status: 'already-reached', current, roots: [] };
 
   const breakpoints = getPriceBreakpoints(portfolio, asset);
   const collateralAsset = aggregateCollateral(portfolio.collateral || []).find((row) => row.coin === asset);
   const quantity = collateralAsset?.quantity || 0;
   const tierLimit = collateralAsset && Number.isFinite(collateralAsset.tiers.at(-1)?.max)
     ? collateralAsset.tiers.at(-1).max / quantity : Infinity;
-  const rangeLimited = Number.isFinite(tierLimit) && quantity > EPS;
-  if (rangeLimited && currentPrice > tierLimit + Math.max(1e-8, tierLimit * 1e-10)) return { status: 'tier-range', current, roots: [] };
+  const rangeLimited = Number.isFinite(tierLimit) && quantity > 0;
+  if (rangeLimited && currentPrice > tierLimit + scaledTolerance(currentPrice, tierLimit)) return { status: 'tier-range', current, roots: [] };
   const maxBound = rangeLimited ? tierLimit : Math.max(currentPrice * 10000, ...(breakpoints.length ? breakpoints : [currentPrice * 10000]), currentPrice * 2);
   const bounds = [0, ...breakpoints.filter((p) => p < maxBound), maxBound];
   const roots = [];
@@ -163,19 +168,23 @@ export function solvePriceThreshold(portfolio, assetName, targetLtv, direction =
     const y0 = f(left), y1 = f(right);
     const slope = (y1 - y0) / (right - left);
     const tolerance = Math.max(equationTolerance(left), equationTolerance(right));
-    const intervalIsInDirection = direction === 'both' || (direction === 'up' && right >= currentPrice - EPS) || (direction === 'down' && left <= currentPrice + EPS);
-    if (intervalIsInDirection && Math.abs(y0) <= tolerance && Math.abs(y1) <= tolerance && Math.abs(slope) <= Math.max(EPS, tolerance / (right - left))) {
+    const intervalIsInDirection = direction === 'both'
+      || (direction === 'up' && right >= currentPrice - scaledTolerance(right, currentPrice))
+      || (direction === 'down' && left <= currentPrice + scaledTolerance(left, currentPrice));
+    const slopeTolerance = tolerance / (right - left);
+    if (intervalIsInDirection && Math.abs(y0) <= tolerance && Math.abs(y1) <= tolerance && Math.abs(slope) <= slopeTolerance) {
       return { status: 'non-unique', current, roots: [], interval: [left, right] };
     }
-    if (Math.abs(slope) <= EPS) continue;
+    if (Math.abs(slope) <= slopeTolerance) continue;
     const root = left - y0 / slope;
-    if (root >= left - EPS && root <= right + EPS) addRoot(Math.min(right, Math.max(left, root)));
+    if (root >= left - scaledTolerance(left, root) && root <= right + scaledTolerance(right, root)) addRoot(Math.min(right, Math.max(left, root)));
   }
   if (!rangeLimited) {
     const after = maxBound * 2;
     const tailStart = maxBound;
     const tailF = f(tailStart), tailSlope = (f(after) - tailF) / (after - tailStart);
-    if (Math.abs(tailSlope) > EPS) {
+    const tailSlopeTolerance = equationTolerance(tailStart) / (after - tailStart);
+    if (Math.abs(tailSlope) > tailSlopeTolerance) {
       const root = tailStart - tailF / tailSlope;
       if (root > tailStart && Number.isFinite(root)) addRoot(root);
     } else if (Math.abs(tailF) <= equationTolerance(tailStart)) return { status: 'non-unique', current, roots: [] };
@@ -194,20 +203,108 @@ export function solvePriceThreshold(portfolio, assetName, targetLtv, direction =
     let leftLtv = Infinity, rightLtv = Infinity;
     try { leftLtv = computePortfolio(portfolio, { ...priceOverrides, [asset]: Math.max(0, root - around) }).ltv; } catch { /* beyond a published tier boundary */ }
     try { rightLtv = computePortfolio(portfolio, { ...priceOverrides, [asset]: root + around }).ltv; } catch { /* beyond a published tier boundary */ }
-    return leftLtv <= target * 100 + 1e-5 || rightLtv <= target * 100 + 1e-5;
+    const threshold = target * 100;
+    const tolerance = scaledTolerance(leftLtv, rightLtv, threshold);
+    return leftLtv <= threshold + tolerance || rightLtv <= threshold + tolerance;
   }).sort((a, b) => a.root - b.root);
-  const directional = admissible.filter(({ root }) => direction === 'up' ? root >= currentPrice - EPS : direction === 'down' ? root <= currentPrice + EPS : true).map((entry) => entry.root);
+  const directional = admissible.filter(({ root }) => direction === 'up'
+    ? root >= currentPrice - scaledTolerance(root, currentPrice)
+    : direction === 'down' ? root <= currentPrice + scaledTolerance(root, currentPrice) : true).map((entry) => entry.root);
   if (!directional.length) {
-    const hasFutureCollateral = Boolean(collateralAsset && quantity > EPS);
+    const hasFutureCollateral = Boolean(collateralAsset && quantity > 0);
     if (direction === 'down' && hasFutureCollateral) {
       const debtAtZero = debtForAssetAt(portfolio);
       const collateralAtZero = collateralForAssetAt(portfolio, asset, 0, priceOverrides);
       const gapAtZero = debtAtZero - target * collateralAtZero;
       const toleranceAtZero = Math.max(Number.MIN_VALUE, Math.abs(debtAtZero) * 1e-10, Math.abs(target * collateralAtZero) * 1e-10);
-      if (gapAtZero < -toleranceAtZero) return { status: 'threshold-not-reached-at-zero', current, roots: [], atZero: { debt: debtAtZero, collateral: collateralAtZero, ltv: collateralAtZero > EPS ? debtAtZero / collateralAtZero * 100 : debtAtZero > EPS ? Infinity : 0 } };
+      if (gapAtZero < -toleranceAtZero) return { status: 'threshold-not-reached-at-zero', current, roots: [], atZero: { debt: debtAtZero, collateral: collateralAtZero, ltv: collateralAtZero > 0 ? debtAtZero / collateralAtZero * 100 : debtAtZero > 0 ? Infinity : 0 } };
     }
     return { status: rangeLimited && hasFutureCollateral && direction !== 'down' ? 'tier-range' : hasFutureCollateral ? 'no-solution' : 'no-finite-price', current, roots: [] };
   }
   return { status: 'ok', current, roots: directional, residuals: checkedRoots.filter((entry) => directional.includes(entry.root)), rangeLimited, nearest: direction === 'up' ? directional[0] : direction === 'down' ? directional.at(-1) : directional.reduce((best, p) => Math.abs(p - currentPrice) < Math.abs(best - currentPrice) ? p : best, directional[0]) };
+}
+
+export function solveJointDropThreshold(portfolio, targetLtv, currentPrices = {}) {
+  const target = Number(targetLtv);
+  if (!Number.isFinite(target) || target <= 0) return { status: 'invalid', k: null, drop: null };
+
+  let groups, current;
+  try {
+    groups = aggregateCollateral(portfolio.collateral || []);
+    current = computePortfolio(portfolio, currentPrices);
+  } catch (error) {
+    const status = error.code === 'tier-range' ? 'tier-range'
+      : ['missing-price', 'missing-debt', 'missing-quantity', 'missing-tiers'].includes(error.code) ? 'insufficient-data'
+        : 'invalid';
+    return { status, reason: error.code || 'invalid', k: null, drop: null };
+  }
+
+  if (current.debtValue <= 0) return { status: 'no-risk', current, k: null, drop: null };
+  if (current.collateralAdjusted <= 0) return { status: 'zero-collateral', current, k: null, drop: null };
+  if (current.ltv >= target - scaledTolerance(current.ltv, target)) return { status: 'already-reached', current, k: null, drop: null };
+
+  const priceByCoin = {};
+  for (const row of groups) {
+    const price = Number(currentPrices[row.coin] ?? row.price);
+    if (!isFinitePositive(price)) return { status: 'insufficient-data', reason: 'missing-price', current, k: null, drop: null };
+    priceByCoin[row.coin] = price;
+  }
+
+  const breakpoints = new Set([0, 1]);
+  for (const row of groups) {
+    const gross = row.quantity * priceByCoin[row.coin];
+    if (gross <= 0) continue;
+    for (const tier of row.tiers) {
+      for (const value of [tier.min, tier.max]) {
+        if (!Number.isFinite(value) || value <= 0) continue;
+        const k = value / gross;
+        if (k > 0 && k < 1) breakpoints.add(k);
+      }
+    }
+  }
+  const points = [...breakpoints].sort((a, b) => a - b);
+  const collateralAt = (k) => groups.reduce((sum, row) => (
+    sum + adjustedValue(row.quantity * priceByCoin[row.coin] * k, row.tiers)
+  ), 0);
+  const targetCollateral = current.debtValue / (target / 100);
+  const toleranceAt = (value) => Math.max(Number.MIN_VALUE, Math.abs(targetCollateral) * 1e-10, Math.abs(value) * 1e-10);
+  let root = null;
+
+  // Search from k=1 toward zero so a flat interval returns its largest k,
+  // the first point at which the target is reached during a price decline.
+  for (let index = points.length - 2; index >= 0; index--) {
+    const low = points[index];
+    const high = points[index + 1];
+    const lowValue = collateralAt(low);
+    const highValue = collateralAt(high);
+    const tolerance = Math.max(toleranceAt(lowValue), toleranceAt(highValue));
+    if (highValue + tolerance < lowValue) return { status: 'numerical-error', current, k: null, drop: null };
+
+    const lowMatches = Math.abs(lowValue - targetCollateral) <= tolerance;
+    const highMatches = Math.abs(highValue - targetCollateral) <= tolerance;
+    if (lowMatches && highMatches) {
+      root = high;
+      break;
+    }
+    if (targetCollateral < lowValue - tolerance || targetCollateral > highValue + tolerance) continue;
+
+    const span = highValue - lowValue;
+    if (Math.abs(span) <= tolerance) {
+      if (lowMatches || highMatches) root = high;
+    } else {
+      root = low + (targetCollateral - lowValue) / span * (high - low);
+    }
+    if (root !== null) break;
+  }
+
+  if (root === null || !Number.isFinite(root) || root < 0 || root > 1) {
+    return { status: 'no-solution', current, targetCollateral, k: null, drop: null };
+  }
+  const residual = current.debtValue - target / 100 * collateralAt(root);
+  const tolerance = Math.max(Number.MIN_VALUE, Math.abs(current.debtValue) * 1e-10, Math.abs(target / 100 * collateralAt(root)) * 1e-10);
+  if (!Number.isFinite(residual) || Math.abs(residual) > tolerance) {
+    return { status: 'numerical-error', current, k: root, drop: (1 - root) * 100, residual, tolerance };
+  }
+  return { status: 'ok', current, k: root, drop: (1 - root) * 100, residual, tolerance, validResidual: true, breakpoints: points };
 }
 

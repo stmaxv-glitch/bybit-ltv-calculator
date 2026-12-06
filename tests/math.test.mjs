@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { adjustedValue, aggregateCollateral, computePortfolio, solvePriceThreshold, validateTiers } from '../src/math.js';
+import { adjustedValue, aggregateCollateral, computePortfolio, solveJointDropThreshold, solvePriceThreshold, validateTiers } from '../src/math.js';
 
 const flat = [{ min: 0, max: Infinity, ratio: 1 }];
 const collateral = (coin, quantity, price, tiers = flat) => ({ coin, quantity, price, tiers });
@@ -9,7 +9,7 @@ const anchoredPortfolio = (coin, quantity, price, ltv, tiers = flat) => {
   return { collateral: [collateral(coin, quantity, price, tiers)], debtValue: adjusted * ltv / 100 };
 };
 
-test('F3 reference LTV 70% at BTC USD 100,000 reproduces all official threshold prices', () => {
+test('single BTC collateral at 70% LTV reproduces all Crypto Loans threshold prices', () => {
   const portfolio = anchoredPortfolio('BTC', 1, 100000, 70);
   const prices = { BTC: 100000 };
   const expected = [[85, 82352.9411764706], [93, 75268.8172043011], [95, 73684.2105263158]];
@@ -152,4 +152,113 @@ test('a stablecoin collateral depeg changes its USD value and portfolio LTV', ()
   const depegged = computePortfolio(portfolio, { USDC: 0.8 });
   assert.equal(depegged.collateralGross, 800);
   assert.equal(depegged.ltv, 56.25);
+});
+
+test('joint proportional solver matches the three control drops at 70 percent LTV', () => {
+  const portfolio = { collateral: [collateral('BTC', 1, 100000)], debtValue: 70000 };
+  const expected = [[85, 17.647058823529413], [93, 24.731182795698928], [95, 26.315789473684212]];
+  for (const [target, drop] of expected) {
+    const solved = solveJointDropThreshold(portfolio, target, { BTC: 100000 });
+    assert.equal(solved.status, 'ok');
+    assert.ok(Math.abs(solved.drop - drop) < 1e-10);
+    assert.ok(solved.validResidual);
+  }
+});
+
+test('joint solver handles five assets, unequal shares, and validates all threshold substitutions', () => {
+  const assets = [
+    collateral('BTC', 0.5, 100000, [{ min: 0, max: Infinity, ratio: 0.95 }]),
+    collateral('ETH', 10, 3000, [{ min: 0, max: Infinity, ratio: 0.9 }]),
+    collateral('SOL', 100, 150, [{ min: 0, max: Infinity, ratio: 0.85 }]),
+    collateral('XRP', 5000, 2, [{ min: 0, max: Infinity, ratio: 0.8 }]),
+    collateral('XAUT', 2, 3500, [{ min: 0, max: Infinity, ratio: 0.75 }])
+  ];
+  const prices = Object.fromEntries(assets.map((row) => [row.coin, row.price]));
+  const starting = computePortfolio({ collateral: assets, debtValue: 100000 }, prices);
+  const portfolio = { collateral: assets, debtValue: starting.collateralAdjusted * 0.7 };
+  const atStart = computePortfolio(portfolio, prices);
+  assert.ok(Math.abs(atStart.ltv - 70) < 1e-12);
+  for (const target of [85, 93, 95]) {
+    const solved = solveJointDropThreshold(portfolio, target, prices);
+    assert.equal(solved.status, 'ok');
+    const shockedPrices = Object.fromEntries(Object.entries(prices).map(([coin, price]) => [coin, price * solved.k]));
+    const atRoot = computePortfolio(portfolio, shockedPrices);
+    assert.ok(Math.abs(atRoot.ltv - target) < 1e-8, `${target} threshold substitution`);
+    assert.ok(Math.abs(solved.residual) <= solved.tolerance);
+  }
+});
+
+test('market value, adjusted value, and portfolio shares use one current USD price per asset', () => {
+  const portfolio = { collateral: [
+    collateral('BTC', 0.5, 100, [{ min: 0, max: Infinity, ratio: 0.9 }]),
+    collateral('ETH', 2, 25, [{ min: 0, max: Infinity, ratio: 0.8 }])
+  ], debtValue: 45 };
+  const result = computePortfolio(portfolio, { BTC: 100, ETH: 25 });
+  assert.equal(result.collateralGross, 100);
+  assert.equal(result.collateralAdjusted, 85);
+  assert.deepEqual(result.collateralRows.map((row) => row.share), [50, 50]);
+  assert.deepEqual(result.collateralRows.map((row) => row.gross), [50, 50]);
+});
+
+test('joint solver uses USD prices for a depegged stablecoin and tier transitions', () => {
+  const tiers = [{ min: 0, max: 500, ratio: 1 }, { min: 500, max: 1500, ratio: 0.8 }, { min: 1500, max: 5000, ratio: 0.5 }, { min: 5000, max: Infinity, ratio: 0.1 }];
+  const portfolio = { collateral: [collateral('BTC', 1, 4000, tiers), collateral('USDC', 1000, 0.9, [{ min: 0, max: Infinity, ratio: 0.98 }])], debtValue: 1600 };
+  const prices = { BTC: 4000, USDC: 0.9 };
+  const solved = solveJointDropThreshold(portfolio, 85, prices);
+  assert.equal(solved.status, 'ok');
+  assert.ok(solved.breakpoints.length > 2);
+  assert.ok(solved.k < 1 && solved.k > 0);
+  const atRoot = computePortfolio(portfolio, { BTC: prices.BTC * solved.k, USDC: prices.USDC * solved.k });
+  assert.ok(Math.abs(atRoot.ltv - 85) < 1e-8);
+});
+
+test('joint solver returns the largest k at the first plateau contact', () => {
+  const tiers = [
+    { min: 0, max: 100, ratio: 1 }, { min: 100, max: 200, ratio: 0 },
+    { min: 200, max: 300, ratio: 1 }, { min: 300, max: 400, ratio: 0 },
+    { min: 400, max: Infinity, ratio: 1 }
+  ];
+  const portfolio = { collateral: [collateral('BTC', 1, 500, tiers)], debtValue: 160 };
+  const solved = solveJointDropThreshold(portfolio, 80, { BTC: 500 });
+  assert.equal(solved.status, 'ok');
+  assert.ok(Math.abs(solved.k - 0.8) < 1e-12);
+  assert.ok(solved.validResidual);
+});
+
+test('joint solver distinguishes zero debt, reached thresholds, zero adjusted value, and missing data', () => {
+  const row = collateral('BTC', 1, 100, flat);
+  assert.equal(solveJointDropThreshold({ collateral: [row], debtValue: 0 }, 95, { BTC: 100 }).status, 'no-risk');
+  assert.equal(solveJointDropThreshold({ collateral: [row], debtValue: 95 }, 95, { BTC: 100 }).status, 'already-reached');
+  assert.equal(solveJointDropThreshold({ collateral: [collateral('BTC', 1, 100, [{ min: 0, max: Infinity, ratio: 0 }])], debtValue: 1 }, 95, { BTC: 100 }).status, 'zero-collateral');
+  assert.equal(solveJointDropThreshold({ collateral: [{ ...row, price: undefined }], debtValue: 50 }, 95, {}).status, 'insufficient-data');
+  assert.equal(solveJointDropThreshold({ collateral: [row], debtValue: 50 }, 0, { BTC: 100 }).status, 'invalid');
+});
+
+test('joint solver preserves positive debt and collateral below the legacy absolute epsilon', () => {
+  const tiny = collateral('BTC', 1e-12, 1e-12, [{ min: 0, max: Infinity, ratio: 0.95 }]);
+  const adjusted = tiny.quantity * tiny.price * 0.95;
+  const portfolio = { collateral: [tiny], debtValue: adjusted * 0.5 };
+  const current = computePortfolio(portfolio, { BTC: tiny.price });
+  assert.ok(current.debtValue > 0);
+  assert.ok(current.collateralAdjusted > 0);
+  assert.equal(current.ltv, 50);
+  const solved = solveJointDropThreshold(portfolio, 95, { BTC: tiny.price });
+  assert.equal(solved.status, 'ok');
+  assert.ok(solved.k > 0 && solved.k < 1);
+  assert.ok(solved.validResidual);
+  assert.equal(solveJointDropThreshold({ collateral: [tiny], debtValue: 0 }, 95, { BTC: tiny.price }).status, 'no-risk');
+  const empty = collateral('BTC', 0, tiny.price, tiny.tiers);
+  assert.equal(computePortfolio({ collateral: [empty], debtValue: 1e-20 }).ltv, Infinity);
+  assert.equal(solveJointDropThreshold({ collateral: [empty], debtValue: 1e-20 }, 95, { BTC: tiny.price }).status, 'zero-collateral');
+});
+
+test('joint solver rejects tier ranges and verifies numerical residuals before returning a root', () => {
+  const finiteTiers = [{ min: 0, max: 100, ratio: 1 }];
+  const portfolio = { collateral: [collateral('XAUT', 1, 100, finiteTiers)], debtValue: 50 };
+  const solved = solveJointDropThreshold(portfolio, 95, { XAUT: 100 });
+  assert.equal(solved.status, 'ok');
+  assert.equal(solved.validResidual, true);
+  assert.ok(Math.abs(solved.residual) <= solved.tolerance);
+  const outside = solveJointDropThreshold({ collateral: [collateral('XAUT', 1, 101, finiteTiers)], debtValue: 50 }, 95, { XAUT: 101 });
+  assert.equal(outside.status, 'tier-range');
 });

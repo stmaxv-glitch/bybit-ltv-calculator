@@ -2,65 +2,103 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#101619" />
-    <meta name="description" content="Независимый расчёт портфельного LTV и цен ликвидации Bybit Flexible Rate Crypto Loans." />
+    <meta name="description" content="Independent multi-portfolio Bybit Flexible Crypto Loans LTV monitor." />
     <meta name="referrer" content="no-referrer" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; connect-src 'self' https://api.bybit.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'self'" />
-    <title>Bybit Flexible Crypto Loan Risk Calculator</title>
+    <title>Bybit LTV Monitor</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div class="app-shell">
+    <div class="app-shell" id="top">
       <header class="topbar">
-        <a class="brand" href="#top" data-i18n-aria-label="appName" aria-label="Калькулятор риска займа">
-          <span class="brand-mark">L</span><span><strong>Loan Risk</strong><small>FLEXIBLE CRYPTO LOANS</small></span>
-        </a>
-        <div class="toolbar" data-i18n-aria-label="toolbarLabel" aria-label="Настройки отображения">
-          <label class="compact-control"><span data-i18n="language">Язык</span><select id="language"><option value="ru">RU</option><option value="en">EN</option><option value="uk">UK</option><option value="pl">PL</option></select></label>
-          <label class="compact-control"><span data-i18n="theme">Тема</span><select id="theme"><option value="dark">◐</option><option value="light">☼</option></select></label>
-          <button class="icon-button" id="refresh-market" type="button" data-i18n-aria-label="refreshMarket" aria-label="Обновить рынок">↻</button>
+        <h1 class="brand" data-i18n="appName">Bybit LTV</h1>
+        <div class="toolbar" data-i18n-aria-label="displayControls" aria-label="Display controls">
+          <button class="icon-button" id="refresh-market" type="button" data-i18n-title="refreshMarket" data-i18n-aria-label="refreshMarket" aria-label="Refresh market data" title="Refresh market data">↻</button>
+          <label class="toolbar-control"><span class="visually-hidden" data-i18n="theme">Theme</span><select id="theme" aria-label="Theme"><option value="dark">◐</option><option value="light">☼</option></select></label>
+          <label class="toolbar-control language-control"><span class="visually-hidden" data-i18n="language">Language</span><select id="language" aria-label="Language"><option value="ru">RU</option><option value="en">EN</option><option value="uk">UK</option><option value="pl">PL</option></select></label>
+          <button class="icon-button top-add" id="top-add" type="button" data-i18n-title="addPortfolio" data-i18n-aria-label="addPortfolio" aria-label="Add portfolio" title="Add portfolio">＋</button>
         </div>
       </header>
 
-      <main id="top">
-        <section class="intro">
-          <div><p class="eyebrow" data-i18n="independent">НЕЗАВИСИМЫЙ ИНСТРУМЕНТ</p><h1 data-i18n="title">Калькулятор риска Flexible Rate Loan</h1><p data-i18n="subtitle">Введите LTV из Bybit и количество залоговых активов.</p></div>
-          <span class="product-badge">BYBIT CRYPTO LOANS</span>
-        </section>
-        <div class="market-status" id="market-status" role="status" aria-live="polite"><span id="market-status-text" data-i18n="marketLoading">Загрузка публичных данных Bybit…</span><small id="market-updated"></small></div>
+      <nav class="portfolio-tabs" id="portfolio-tabs" data-i18n-aria-label="portfolioTabs" aria-label="Portfolios" hidden></nav>
 
-        <div class="workspace">
-          <section class="panel input-panel" aria-labelledby="portfolio-title">
-            <div class="section-head"><div><p class="eyebrow" data-i18n="portfolioEyebrow">ПОРТФЕЛЬ ЗАЛОГА</p><h2 id="portfolio-title" data-i18n="portfolioTitle">Входные данные</h2><p data-i18n="portfolioHelp">Для каждой валюты укажите количество; курс и коэффициенты загрузятся автоматически.</p></div></div>
-            <label class="field ltv-field"><span data-i18n="bybitLtv">Текущий LTV из приложения Bybit, %</span><input id="current-ltv" type="number" min="0" max="1000" step="0.01" placeholder="70" autocomplete="off" /></label>
-            <datalist id="collateral-options"></datalist>
-            <div class="section-subhead"><h3 data-i18n="collateralTitle">Залоговые активы</h3><button class="button button-secondary" id="add-asset" type="button" data-i18n="addAsset">+ Актив</button></div>
-            <div id="asset-list" class="entry-list"></div>
-            <p id="empty-assets" class="empty-state" data-i18n="emptyAssets">Загрузка списка разрешённых активов Bybit…</p>
-            <div class="reference-controls">
-              <span id="reference-label" data-i18n="referenceUnset">Точка отсчёта не зафиксирована.</span>
-              <button class="button button-primary" id="confirm-reference" type="button" data-i18n="confirmReference">Зафиксировать LTV и цены</button>
+      <main>
+        <section id="monitor-screen" class="monitor-screen" data-i18n-aria-label="portfolioMonitor" aria-label="Portfolio monitor" hidden>
+          <div class="critical-state" id="monitor-critical" role="status" aria-live="polite" hidden></div>
+          <section class="overview" data-i18n-aria-label="portfolioSummary" aria-label="Portfolio summary">
+            <div class="collateral-total">
+              <span class="metric-label" data-i18n="totalCollateral">Collateral value</span>
+              <strong class="total-value" id="metric-total">—</strong>
+              <span class="debt-line"><span data-i18n="totalDebt">Debt</span>: <strong id="metric-debt">—</strong></span>
             </div>
-            <p class="entry-note assumption-note" data-i18n="constantDebtAssumption">Стоимость долга в USD рассчитывается из введённого LTV и зафиксированной скорректированной стоимости залога, затем считается неизменной.</p>
+            <div class="ltv-total">
+              <span class="metric-label" data-i18n="currentLtv">Total LTV</span>
+              <strong id="metric-ltv" class="ltv-value">—</strong>
+              <span id="risk-label" class="risk-label"></span>
+            </div>
+          </section>
+          <div id="allocation-bar" class="allocation-bar" role="img" data-i18n-aria-label="allocation" aria-label="Collateral allocation"></div>
+
+          <div class="asset-table-wrap">
+            <table class="asset-table">
+              <colgroup><col class="asset-col" /><col class="price-col" /><col class="now-col" /><col class="liq-col" /></colgroup>
+              <thead><tr><th scope="col" data-i18n="asset">Asset</th><th scope="col" data-i18n="entry">Entry</th><th scope="col" data-i18n="now">Now</th><th scope="col" class="liquidation-head" data-i18n="liquidation">Liq.</th></tr></thead>
+              <tbody id="monitor-assets"></tbody>
+            </table>
+          </div>
+
+          <section class="joint-risk" id="joint-risk-section" aria-label="Joint collateral stress thresholds">
+            <h2 data-i18n="sharedDropTitle">Collateral falls together · USD</h2>
+            <div class="risk-columns" id="joint-risk"></div>
+            <p data-i18n="sharedDropNote">Conditional stress scenario. All collateral USD prices move by the same proportion; this is not a forecast.</p>
           </section>
 
-          <section class="panel results-panel" aria-labelledby="results-title">
-            <div class="section-head"><div><p class="eyebrow" data-i18n="resultsEyebrow">РИСК ПОРТФЕЛЯ</p><h2 id="results-title" data-i18n="resultsTitle">Цены достижения порогов</h2><p data-i18n="otherAssetsFixed">Условная цена каждого актива рассчитана при неизменных ценах остальных.</p></div></div>
-            <div id="calculation-message" class="notice notice-info" aria-live="polite" data-i18n="needInputs">Введите LTV и количество залога.</div>
-            <div id="portfolio-summary" class="portfolio-summary"></div>
-            <div id="liquidation-prices" class="liquidation-prices"></div>
-          </section>
-        </div>
+          <button class="edit-button" id="edit-open" type="button"><span aria-hidden="true">✎</span><span data-i18n="editPortfolio">Edit portfolio</span></button>
+          <div class="monitor-bottom-row">
+            <div class="notice market-status" id="market-status" role="status" aria-live="polite">
+              <span class="status-dot" aria-hidden="true"></span><span id="market-status-text" data-i18n="marketLoading">Loading public Bybit data…</span><time id="market-updated"></time>
+            </div>
+            <details class="more-details" id="portfolio-details">
+              <summary data-i18n="details">Details</summary>
+              <div id="details-body" class="details-body"></div>
+            </details>
+          </div>
+        </section>
 
-        <footer class="footer">
-          <p data-i18n="footerDisclaimer">Это ориентировочная оценка. Фактические значения и действия Bybit могут отличаться.</p>
-          <p data-i18n="disclaimer">Независимый калькулятор. Не связан с Bybit и не выполняет финансовые операции.</p>
-          <p><span data-i18n="sources">Официальные источники:</span> <a href="https://www.bybit.com/en/help-center/article/Introduction-to-Crypto-Loans" target="_blank" rel="noreferrer" data-i18n="cryptoLoansSource">Bybit Crypto Loans</a> · <a href="https://www.bybit.com/en/help-center/article/Loan-to-Value-Ratio-and-Liquidation-Crypto-Loans" target="_blank" rel="noreferrer" data-i18n="ltvSource">LTV и ликвидация</a> · <a href="https://bybit-exchange.github.io/docs/v5/new-crypto-loan/collateral-coin" target="_blank" rel="noreferrer" data-i18n="collateralApiSource">API залоговых активов</a> · <a href="https://bybit-exchange.github.io/docs/v5/market/tickers" target="_blank" rel="noreferrer" data-i18n="marketApiSource">API цен</a></p>
-        </footer>
+        <section id="editor-screen" class="editor-screen" aria-labelledby="editor-title" hidden>
+          <div class="notice market-status editor-market-status" id="editor-market-status" role="status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span><span id="editor-market-status-text" data-i18n="marketLoading">Loading public Bybit data…</span><time id="editor-market-updated"></time>
+          </div>
+          <div class="editor-heading"><p class="eyebrow" data-i18n="modeEdit">Edit portfolio</p><h2 id="editor-title">—</h2></div>
+          <div class="editor-fields">
+            <label class="field"><span data-i18n="portfolioName">Portfolio name</span><input id="portfolio-name" type="text" maxlength="100" autocomplete="off" /></label>
+            <label class="field"><span data-i18n="bybitLtv">Current LTV from Bybit, %</span><input id="current-ltv" type="number" min="0" max="1000" step="any" inputmode="decimal" placeholder="70" autocomplete="off" /></label>
+          </div>
+          <datalist id="collateral-options"></datalist>
+          <div class="editor-subhead"><h3 data-i18n="asset">Collateral assets</h3><button class="button button-secondary" id="add-asset" type="button" data-i18n="addAsset">+ Asset</button></div>
+          <div id="asset-list" class="entry-list"></div>
+          <p id="empty-assets" class="empty-state" data-i18n="emptyAssets">Add at least one collateral asset.</p>
+          <p id="editor-error" class="editor-error" role="alert" hidden></p>
+          <p id="reference-preview" class="reference-preview"></p>
+          <div class="editor-actions">
+            <button class="button button-secondary" id="cancel-edit" type="button" data-i18n="cancel">Cancel</button>
+            <button class="button button-secondary" id="save-name" type="button" data-i18n="saveNameOnly" hidden>Save name only</button>
+            <button class="button button-primary" id="confirm-portfolio" type="button" data-i18n="confirmFinancial">Confirm financial parameters</button>
+          </div>
+          <div class="delete-area" id="delete-area" hidden>
+            <button class="delete-link" id="delete-open" type="button" data-i18n="deletePortfolio">Delete portfolio</button>
+            <div class="delete-confirm" id="delete-confirm" hidden>
+              <p data-i18n="deletePrompt">Delete this portfolio? This cannot be undone.</p>
+              <button class="button button-danger" id="delete-confirm-button" type="button" data-i18n="deleteConfirm">Delete</button>
+              <button class="button button-secondary" id="delete-cancel-button" type="button" data-i18n="deleteCancel">Keep portfolio</button>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
-    <div class="toast" id="toast" aria-live="polite"></div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script type="module" src="./src/app.js"></script>
   </body>
 </html>

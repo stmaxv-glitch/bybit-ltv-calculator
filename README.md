@@ -1,17 +1,17 @@
-# Bybit Flexible Loan Risk Calculator
+# Bybit LTV Monitor
 
 [Open the published calculator](https://stmaxv-glitch.github.io/bybit-ltv-calculator/)
 
-This independent browser tool estimates portfolio LTV and conditional risk threshold prices for Bybit Crypto Loans Flexible Rate Loan. The responsive interface supports English, Russian, Ukrainian, and Polish, with light and dark themes.
+Bybit LTV Monitor is an independent, static browser calculator for Bybit Crypto Loans Flexible Rate Loan. It displays several separate collateral positions, each with its own LTV reference, inferred USD debt, and entry prices.
 
-## How to use
+## Use the monitor
 
-1. Enter the current LTV shown in the Bybit app.
-2. Select each collateral asset from Bybit's current approved list and enter its quantity.
-3. Wait for fresh prices and collateral ratios, then confirm the LTV and prices to set the reference point.
-4. Review the calculated LTV and the margin-call, delayed-liquidation, and liquidation prices shown for each asset.
+1. Create a portfolio and enter the current LTV shown in Bybit.
+2. Select each collateral asset from Bybit's current approved list and enter its quantity. Prices and Crypto Loans collateral ratios load automatically.
+3. Confirm the portfolio. Confirmation records the current USD prices and infers one USD debt amount from the LTV and adjusted collateral value.
+4. Review the current LTV, collateral value, debt, and each asset's conditional liquidation price. Open an asset row for tier details and individual thresholds.
 
-Prices refresh automatically every 15 seconds. Each asset's threshold price assumes the prices of all other collateral assets remain unchanged. Results are withheld when required market data or collateral ratios are missing or stale.
+Create another portfolio with **+**. Editing happens in a draft. **Save name only** changes the label without changing the saved LTV reference. **Confirm financial parameters** records fresh prices and recalculates the fixed USD debt, even when the entered LTV is unchanged. **Cancel** discards the draft. Portfolios are independent positions and do not combine collateral or debt.
 
 ## LTV thresholds
 
@@ -22,19 +22,21 @@ Prices refresh automatically every 15 seconds. Each asset's threshold price assu
 | Delayed liquidation | 93% |
 | Liquidation | 95% |
 
-The delayed-liquidation threshold has a 24-hour grace period under Bybit's Crypto Loans rules. These thresholds are fixed in the calculator and cannot be changed in the interface.
+The delayed-liquidation threshold has a 24-hour period under Bybit's Crypto Loans rules. Thresholds are fixed in the calculator.
 
-## Assumptions and limitations
+## Joint stress estimate
 
-- The calculator infers one USD debt amount from the entered LTV and the adjusted collateral value when you confirm the reference point. It keeps that USD debt fixed as market prices and collateral ratios change.
-- Collateral is valued using Crypto Loans tiered collateral ratios applied to portions of USD market value. UTA and derivatives risk rules are not used.
-- Threshold prices are conditional estimates: the selected asset's price changes while the other collateral prices stay fixed. Bybit's actual valuation and liquidation actions can differ.
-- Bybit's displayed account LTV can include Fixed Rate debt. The calculator cannot separate that debt; the inferred amount represents the account LTV you entered. It does not model changing loan-asset prices, interest accrual, liquidation ordering, or fees.
-- A confirmed reference must be refreshed after changing the LTV, collateral quantities, or selected assets. Missing or invalid inputs, unavailable API data, and stale prices or ratios do not produce current results.
+The main monitor applies the same proportional USD price change to every collateral asset, including stablecoins. It solves the tiered collateral model for each LTV threshold and shows the remaining percentage fall. The per-asset liquidation prices use this same joint scenario. They are conditional estimates, not market forecasts.
+
+An asset's **Entry** price is its observed USD price when the portfolio was confirmed. It is not necessarily the price paid to acquire it. The inferred USD debt stays fixed during market updates. If one real Bybit Cross Margin position is split across multiple tabs, the tabs do not reproduce that account's combined risk.
+
+The LTV shown in Bybit may include Fixed Rate debt. This monitor cannot separate it; the inferred debt represents the full LTV entered for that portfolio.
+
+Results are hidden when a required API feed, asset price, or collateral ratio is missing or older than 60 seconds. Bybit may use different live valuations, timing, and operational rules.
 
 ## Privacy
 
-The calculator has no backend, account login, API keys, analytics, ads, or trackers. Your portfolio inputs and display preferences are saved in local browser storage. The app makes public, read-only Bybit requests for market prices and collateral data; it does not send your portfolio to a server or perform financial operations.
+Portfolio data and display preferences remain in local browser storage. The app has no backend, login, API keys, analytics, ads, or trackers. It makes public, read-only requests to Bybit for market prices and Crypto Loans collateral data. It does not send portfolio values, perform trades, or submit loan operations.
 
 ## Official Bybit sources
 
@@ -42,6 +44,6 @@ The calculator has no backend, account login, API keys, analytics, ads, or track
 - [Loan-to-Value Ratio and Liquidation (Crypto Loans)](https://www.bybit.com/en/help-center/article/Loan-to-Value-Ratio-and-Liquidation-Crypto-Loans)
 - [Get Collateral Coins API](https://bybit-exchange.github.io/docs/v5/new-crypto-loan/collateral-coin)
 - [Get Tickers API](https://bybit-exchange.github.io/docs/v5/market/tickers)
-- [XAUT Crypto Loan collateral-ratio update](https://announcements.bybit-global.com/en/article/xaut--blt78575565aa95be85/)
+- [XAUT collateral-ratio update](https://announcements.bybit-global.com/en/article/xaut--blt78575565aa95be85/)
 
-See [SOURCES.md](SOURCES.md) for API details and notes on the collateral-tier units.
+For formulas, API behavior, local storage, tests, and deployment instructions, see [DEVELOPMENT.md](DEVELOPMENT.md). Source notes and the recorded API tier-unit evidence are in [SOURCES.md](SOURCES.md).

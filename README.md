@@ -28,7 +28,7 @@ The delayed-liquidation threshold has a 24-hour period under Bybit's Crypto Loan
 
 ## Joint stress estimate
 
-The main monitor applies the same proportional USD price change to every collateral asset, including stablecoins. It solves the tiered collateral model for each LTV threshold and shows the remaining percentage fall. The per-asset liquidation prices use this same joint scenario. They are conditional estimates, not market forecasts.
+The main monitor applies the same proportional USD price change to every collateral asset, including stablecoins. It solves the tiered collateral model for each LTV threshold and shows the remaining percentage fall. Below each percentage it also shows the portfolio's gross market value in USD at that threshold, using the solver's unrounded price multiplier. The per-asset liquidation prices use this same joint scenario. These are conditional estimates, not market forecasts.
 
 The inferred USD debt stays fixed during market updates. If one real Bybit Cross Margin position is split across multiple tabs, the tabs do not reproduce that account's combined risk.
 

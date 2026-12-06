@@ -220,9 +220,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .risk-column { min-width: 0; text-align: center; }
 .risk-column-label { display: block; min-height: 2.2rem; color: var(--muted); font-size: var(--font-small); line-height: var(--line-small); }
 .risk-column-value { display: block; min-width: 0; overflow-wrap: anywhere; font-size: var(--font-medium); line-height: var(--line-medium); font-weight: var(--weight-bold); }
-.risk-column.margin .risk-column-label, .risk-column.margin .risk-column-value { color: var(--margin); }
-.risk-column.delayed .risk-column-label, .risk-column.delayed .risk-column-value { color: var(--delayed); }
-.risk-column.liquidation .risk-column-label, .risk-column.liquidation .risk-column-value { color: var(--liquidation); }
+.risk-column-gross-value { display: block; min-width: 0; overflow-wrap: anywhere; font-size: var(--font-medium); line-height: var(--line-medium); font-weight: var(--weight-semibold); }
+.risk-column.margin .risk-column-label, .risk-column.margin .risk-column-value, .risk-column.margin .risk-column-gross-value { color: var(--margin); }
+.risk-column.delayed .risk-column-label, .risk-column.delayed .risk-column-value, .risk-column.delayed .risk-column-gross-value { color: var(--delayed); }
+.risk-column.liquidation .risk-column-label, .risk-column.liquidation .risk-column-value, .risk-column.liquidation .risk-column-gross-value { color: var(--liquidation); }
 .risk-column-value.risk-status-text { font-size: var(--font-small); line-height: var(--line-small); font-weight: var(--weight-semibold); }
 .edit-button {
   display: flex;

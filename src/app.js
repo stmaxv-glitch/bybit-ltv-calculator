@@ -535,17 +535,22 @@ function renderJointRisk(calc) {
     const column = make('div', `risk-column ${className}`);
     const label = make('span', 'risk-column-label', `${t(labelKey)} · ${percent(FLEXIBLE_PROFILE[key], 0)}`);
     let value = '—';
+    let grossValue = '—';
     let statusValue = false;
     if (calc.status === 'ok') {
       const result = calc.joint[key];
-      if (result.status === 'ok') value = signedDrop(result.drop);
+      if (result.status === 'ok') {
+        value = signedDrop(result.drop);
+        const grossAtThreshold = calc.result.collateralGross * result.k;
+        if (Number.isFinite(grossAtThreshold) && grossAtThreshold >= 0) grossValue = usd(grossAtThreshold);
+      }
       else if (result.status === 'already-reached') { value = t('thresholdReached'); statusValue = true; }
       else if (result.status === 'no-risk') { value = t('noRiskShort'); statusValue = true; }
       else if (result.status === 'zero-collateral') { value = t('zeroCollateralShort'); statusValue = true; }
       else { value = t('statusUnavailable'); statusValue = true; }
     }
     const displayedValue = make('strong', `risk-column-value${statusValue ? ' risk-status-text' : ''}`, value);
-    column.append(label, displayedValue);
+    column.append(label, displayedValue, make('span', 'risk-column-gross-value', grossValue));
     root.append(column);
   }
 }

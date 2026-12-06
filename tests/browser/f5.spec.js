@@ -327,6 +327,65 @@ test('joint monitor calculates the 70% BTC control and uses compact rows instead
   expect(errors).toEqual([]);
 });
 
+test('joint threshold columns show gross USD collateral values from the unrounded solver multipliers', async ({ page }) => {
+  const { errors } = await start(page, { prices: { BTC: 100000 } });
+  await page.locator('#language').selectOption('en');
+  await confirmPortfolio(page, { name: 'Threshold values', ltv: '70', assets: [['BTC', '1']] });
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveText(['$82,353', '$75,269', '$73,684']);
+  await expect(page.locator('#joint-risk .risk-column-value')).toHaveText(['−17.65%', '−24.73%', '−26.32%']);
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveCount(3);
+  expect(errors).toEqual([]);
+});
+
+test('threshold gross values account for a downward crossing of the XAUT collateral tier', async ({ page }) => {
+  const { errors } = await start(page);
+  await page.locator('#language').selectOption('en');
+  await confirmPortfolio(page, { name: 'Tier crossing', ltv: '70', assets: [['XAUT', '60']] });
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveText(['$172,484', '$157,646', '$154,327']);
+  expect(errors).toEqual([]);
+});
+
+test('threshold gross values update with market prices and portfolio selection', async ({ page }) => {
+  const { errors, api } = await start(page, { prices: { BTC: 100000, ETH: 4000 }, ratios: { BTC: 0.95, ETH: 0.8 } });
+  await page.locator('#language').selectOption('en');
+  await confirmPortfolio(page, { name: 'Main', ltv: '70', assets: [['BTC', '1'], ['ETH', '10']] });
+  const initialValues = await page.locator('#joint-risk .risk-column-gross-value').allTextContents();
+  api.setPrice('ETH', 8000);
+  await activate(page, '#refresh-market');
+  await expect.poll(api.requestCount).toBe(6);
+  await expect(page.locator('#monitor-assets .current-price').nth(1)).toContainText('8,000');
+  const refreshedValues = await page.locator('#joint-risk .risk-column-gross-value').allTextContents();
+  expect(refreshedValues).not.toEqual(initialValues);
+
+  await createSecondPortfolio(page, { name: 'Second', coin: 'XRP', quantity: '1000', ltv: '65' });
+  const secondValues = await page.locator('#joint-risk .risk-column-gross-value').allTextContents();
+  expect(secondValues).not.toEqual(refreshedValues);
+  await activate(page, page.locator('#portfolio-tabs [data-portfolio-id]').first());
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveText(refreshedValues);
+  expect(errors).toEqual([]);
+});
+
+test('threshold gross values are dashes for no-risk, reached, and unavailable states', async ({ page }) => {
+  const { errors, api } = await start(page);
+  await page.locator('#language').selectOption('en');
+  await confirmPortfolio(page, { name: 'No debt', ltv: '0', assets: [['BTC', '1']] });
+  await expect(page.locator('#joint-risk .risk-column-value')).toHaveText(['No risk', 'No risk', 'No risk']);
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveText(['—', '—', '—']);
+
+  await createSecondPortfolio(page, { name: 'Reached', coin: 'ETH', quantity: '1', ltv: '96' });
+  await expect(page.locator('#joint-risk .risk-column-value')).toHaveText([
+    'Threshold reached at current LTV', 'Threshold reached at current LTV', 'Threshold reached at current LTV'
+  ]);
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveText(['—', '—', '—']);
+
+  await activate(page, page.locator('#portfolio-tabs [data-portfolio-id]').first());
+  api.setOffline(true);
+  await activate(page, '#refresh-market');
+  await expect(page.locator('#metric-ltv')).toHaveText('—');
+  await expect(page.locator('#joint-risk .risk-column-gross-value')).toHaveText(['—', '—', '—']);
+  expect(errors).toEqual([]);
+});
+
 for (const baseline of CACHE_UPGRADE_RELEASES) {
   test(`cached ${baseline.name} profile upgrades from pinned ${baseline.commit.slice(0, 7)} without clearing cache or financial storage`, async ({ browser }) => {
     const server = await startCacheUpgradeServer(path.join(projectRoot, 'dist'), baseline);
@@ -610,6 +669,10 @@ test('expanded asset details show actual zero values and dashes for unavailable 
 
 test('five-asset compact portfolio displays the joint scenario, tabs, responsive layout, and captures review screenshots', async ({ page }) => {
   const { errors } = await start(page);
+  const riskColors = {
+    dark: ['rgb(250, 204, 21)', 'rgb(251, 146, 60)', 'rgb(239, 68, 68)'],
+    light: ['rgb(161, 98, 7)', 'rgb(194, 65, 12)', 'rgb(220, 38, 38)']
+  };
   const assets = [['BTC', '0.5'], ['ETH', '10'], ['SOL', '100'], ['XRP', '5000'], ['XAUT', '1']];
   await confirmPortfolio(page, { name: 'Основной', ltv: '70', assets });
   await createSecondPortfolio(page, { name: 'Портфель 2', coin: 'ETH', quantity: '2', ltv: '65' });
@@ -623,6 +686,11 @@ test('five-asset compact portfolio displays the joint scenario, tabs, responsive
     await page.locator('#language').selectOption(locale);
     for (const theme of ['dark', 'light']) {
       await setTheme(page, theme);
+      const thresholdAmountStyles = await page.locator('#joint-risk .risk-column-gross-value').evaluateAll((elements) => elements.map((element) => {
+        const style = getComputedStyle(element);
+        return { fontSize: style.fontSize, fontWeight: style.fontWeight, color: style.color };
+      }));
+      expect(thresholdAmountStyles).toEqual(riskColors[theme].map((color) => ({ fontSize: '18px', fontWeight: '600', color })));
       for (const [width, height] of [[320, 568], [360, 640], [390, 700], [430, 780], [1280, 900]]) {
         await page.setViewportSize({ width, height });
         const size = await page.evaluate(() => ({

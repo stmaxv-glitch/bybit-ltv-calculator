@@ -1221,6 +1221,39 @@ test('v3 financial inputs that differ from the stored reference migrate into edi
   expect(errors).toEqual([]);
 });
 
+test('shared stress caveat appears only in expanded methodology details in all locales', async ({ page }) => {
+  const { errors } = await start(page);
+  await confirmPortfolio(page, { name: 'Methodology note', ltv: '70', assets: [['BTC', '1']] });
+  const translations = {
+    en: 'Conditional stress scenario. All collateral USD prices move by the same proportion; this is not a forecast.',
+    ru: 'Условный стресс-сценарий. USD-цены всех залоговых активов меняются пропорционально; это не прогноз.',
+    uk: 'Умовний стрес-сценарій. USD-ціни всіх активів застави змінюються пропорційно; це не прогноз.',
+    pl: 'Warunkowy scenariusz stresowy. Ceny USD wszystkich aktywów zabezpieczających zmieniają się proporcjonalnie; to nie prognoza.'
+  };
+  const details = page.locator('#portfolio-details');
+  const detailsBody = page.locator('#details-body');
+
+  await expect(page.locator('#joint-risk-section')).not.toContainText(translations.en);
+  await expect(detailsBody).toBeHidden();
+  for (const [locale, text] of Object.entries(translations)) {
+    await page.locator('#language').selectOption(locale);
+    const note = detailsBody.locator('p').filter({ hasText: text });
+    await expect(note).toHaveCount(1);
+    await expect(note).toBeHidden();
+    await activate(page, details.locator('summary'));
+    await expect(note).toBeVisible();
+    const followsMethodology = await note.evaluate((element) => {
+      let previous = element.previousElementSibling;
+      while (previous && previous.tagName !== 'H3') previous = previous.previousElementSibling;
+      return previous?.textContent;
+    });
+    expect(followsMethodology).toBe(locale === 'ru' ? 'Методика' : locale === 'uk' ? 'Методика' : locale === 'pl' ? 'Metoda' : 'Method');
+    await activate(page, details.locator('summary'));
+    await expect(note).toBeHidden();
+  }
+  expect(errors).toEqual([]);
+});
+
 test('all locales and themes are usable and risk colors follow the fixed product thresholds', async ({ page }) => {
   const { errors } = await start(page);
   await confirmPortfolio(page, { name: 'Locale test', ltv: '70', assets: [['BTC', '1']] });

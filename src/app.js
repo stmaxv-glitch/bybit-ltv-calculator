@@ -572,7 +572,7 @@ function renderDetails(calc) {
   appendDetailStat(root, t('confirmedAt'), item.reference ? localTime(item.reference.at) : '—');
   if (item.reference) appendDetailStat(root, t('totalDebt'), usd(item.reference.debtValue, 2));
   root.append(make('h3', '', t('methodology')));
-  for (const key of ['jointMethod', 'constantDebt', 'accountLtvScope', 'gracePeriod', 'independentPositions', 'limitations']) root.append(make('p', '', t(key)));
+  for (const key of ['jointMethod', 'sharedDropNote', 'constantDebt', 'accountLtvScope', 'gracePeriod', 'independentPositions', 'limitations']) root.append(make('p', '', t(key)));
   root.append(make('p', '', t('disclaimer')));
   root.append(make('h3', '', t('sources')));
   sourceLink(root, t('cryptoSource'), SOURCE_URLS.crypto);

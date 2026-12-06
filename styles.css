@@ -224,8 +224,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .risk-column.delayed .risk-column-label, .risk-column.delayed .risk-column-value { color: var(--delayed); }
 .risk-column.liquidation .risk-column-label, .risk-column.liquidation .risk-column-value { color: var(--liquidation); }
 .risk-column-value.risk-status-text { font-size: var(--font-small); line-height: var(--line-small); font-weight: var(--weight-semibold); }
-.joint-risk > p { margin: .22rem 0 0; color: var(--muted); font-size: var(--font-small); line-height: var(--line-small); }
-
 .edit-button {
   display: flex;
   align-items: center;
